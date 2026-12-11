@@ -8,6 +8,27 @@ results go in a [hardware-result issue](../.github/ISSUE_TEMPLATE/hardware-resul
 The documentation checker skips these records' values, since they describe
 the tree as it was.
 
+## Validation Record — 2026-12-11, Rust 1.100.1 Upgrade, Renode, And Rev A Board Coherence
+
+This record covers the Rust `1.100.1` and dependency upgrade (`d75c41f`), the
+Renode `1.16.1` simulation run against the upgraded firmware, and the rev A
+board coherence audit and silkscreen/documentation cleanup on top of `d75c41f`.
+Checks ran on Linux x86_64 with Rust `1.100.1`, Renode `1.16.1`
+(`scripts/install-renode.sh`), `cargo-deny` `0.20.2`, and KiCad `9.0.9`
+(`kicad/kicad:9.0`).
+
+| Check | Environment | Result |
+| --- | --- | --- |
+| Rust & dependency checks (`d75c41f`) | `cargo fmt`, 518 host tests, Clippy `-D warnings` (all 4 targets), rustdoc `-D warnings` (all 4 targets), release & sim builds, `cargo deny --locked check`, 66 Python script tests | Passed |
+| Renode simulation | `renode-test renode/bt2usb-sim.robot` (Renode `1.16.1`) on the Rust `1.100.1` / `embassy-nrf` `0.11` `bt2usb-sim` ELF | 3 of 3 passed in 33.79 s (UI/display/coordinator/management/store, stack overflow guard fault, TWIM/SSD1306 model specs) |
+| KiCad ERC | `kicad-cli sch erc --severity-all` (`9.0.9`) | 0 errors, 0 warnings |
+| KiCad DRC | `kicad-cli pcb drc --severity-all --all-track-errors --schematic-parity` (`9.0.9`) | 0 violations, 0 unconnected items, 0 schematic parity issues |
+| Strict silkscreen check | Temporary copy with `min_silk_clearance = 0.15 mm` after nudging `D1`, `JP1`, `JP2` refdes | 0 `silk_over_copper`, 0 `silk_overlap`; only the 4 `U1` footprint-edge silkscreen lines sit 0.09 mm from the right edge |
+| Fab export sync | Fresh KiCad `9.0.9` Gerber, drill, and placement exports compared with `fab/` | All 10 Gerber/drill files in `fab/bt2usb-board-gerbers.zip` and `fab/bt2usb-board-placement.csv` match the updated `.kicad_pcb` |
+| Netlist & layout coherence | Exported netlist against `src/main.rs`, `src/selftest.rs`, BOM, placement, RF keep-out, and `J1` edge alignment | All pins, power rails, 5.8 µF VBUS capacitance, `JP1`/`JP2` bridges, `D1` polarity, `U1` dual-layer antenna keep-out (0 copper vertices inside), and `J1` edge alignment (`X = 100.000 mm`) verified |
+| Documentation checks | `python3 scripts/check_docs.py` and Python unit tests | Passed |
+| Hardware | None | Not run: no nRF52840 board or SWD debug probe attached to this host |
+
 ## Validation Record — 2026-11-15, Rev A Status LED And Mounting Holes
 
 This record covers the commit that adds the status LED and mounting holes H3

@@ -686,8 +686,12 @@ before ordering, each an item in
       ([Open Questions](#open-questions), question 5).
 
 To order, upload the Gerber zip to the fab, and for assembled boards add the
-BOM and placement file. The OLED module, the cable and the probe are bought
-separately (see [Bill Of Materials](#custom-board-bill-of-materials)).
+BOM and placement file. `fab/bt2usb-board-placement.csv` uses standard KiCad
+rotations rather than fab-specific offsets (such as JLCPCB's), so check the
+orientations of `U1`, `U2`, `U3`, `D1`, `J1`, `J2`, and `SW1`–`SW3` in the
+fab's assembly preview before confirming an assembled order. The OLED module,
+the cable and the probe are bought separately (see
+[Bill Of Materials](#custom-board-bill-of-materials)).
 
 The buttons need no resistors or capacitors. Use switches rated for at least
 50,000 cycles, because SELECT is pressed often. The firmware uses the LDO

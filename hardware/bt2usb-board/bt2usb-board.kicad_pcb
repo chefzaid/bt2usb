@@ -3701,7 +3701,7 @@
 		(descr "SMD Solder 3-pad Jumper, 1x1.5mm rounded Pads, 0.3mm gap, pads 1-2 bridged with 1 copper strip")
 		(tags "net tie solder jumper bridged")
 		(property "Reference" "JP1"
-			(at 0 1.85 0)
+			(at 0 2.15 0)
 			(layer "F.SilkS")
 			(uuid "dc3e898b-9e2d-42ae-a7db-5a956aed3d07")
 			(effects
@@ -5285,7 +5285,7 @@
 		(descr "LED SMD 0603 (1608 Metric), square (rectangular) end terminal, IPC-7351 nominal, (Body size source: http://www.tortai-tech.com/upload/download/2011102023233369053.pdf), generated with kicad-footprint-generator")
 		(tags "LED")
 		(property "Reference" "D1"
-			(at 0 -1.25 0)
+			(at 0 -1.45 0)
 			(layer "F.SilkS")
 			(uuid "01ea1662-737f-471f-8cf5-e5748a17d03f")
 			(effects
@@ -5470,7 +5470,7 @@
 		(descr "SMD Solder 3-pad Jumper, 1x1.5mm rounded Pads, 0.3mm gap, pads 1-2 bridged with 1 copper strip")
 		(tags "net tie solder jumper bridged")
 		(property "Reference" "JP2"
-			(at 0 1.85 0)
+			(at 0 2.15 0)
 			(layer "F.SilkS")
 			(uuid "563e1dcf-7b44-4ab1-ae76-e0b2d51c0964")
 			(effects

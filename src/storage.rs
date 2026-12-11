@@ -37,7 +37,7 @@ use embassy_time::{Duration, Timer};
 use heapless::Vec;
 use nrf_softdevice::ble::{Address, AddressType, EncryptionInfo, IdentityKey, MasterId};
 use nrf_softdevice::raw;
-use sequential_storage::cache::NoCache;
+use sequential_storage::cache::{Cache, Uncached};
 
 /// Key for the paired devices list in the map storage.
 const KEY_PAIRED_DEVICES: u8 = 0x01;
@@ -184,11 +184,11 @@ pub struct DeviceStore {
 
 fn map_storage<F: embedded_storage_async::nor_flash::NorFlash>(
     flash: &mut F,
-) -> sequential_storage::map::MapStorage<u8, &mut F, NoCache> {
+) -> sequential_storage::map::MapStorage<u8, &mut F, Cache<Uncached, Uncached, Uncached, u8>> {
     // The range check in `MapConfig::new` runs at compile time.
     let config =
         const { sequential_storage::map::MapConfig::new(STORAGE_FLASH_START..STORAGE_FLASH_END) };
-    sequential_storage::map::MapStorage::<u8, _, _>::new(flash, config, NoCache)
+    sequential_storage::map::MapStorage::<u8, _, _>::new(flash, config, Cache::new_uncached())
 }
 
 /// Retry a SoftDevice flash operation with short backoff: flash writes and

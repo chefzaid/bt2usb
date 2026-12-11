@@ -12,11 +12,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
-// The portal's `use embassy_sync::...` resolves to this crate: the version the
-// vendored crate depends on, renamed in `Cargo.toml` because the firmware
-// depends on an older one under the plain name.
-extern crate portal_embassy_sync as embassy_sync;
-
 // The vendored sources keep their own formatting: `rustfmt::skip` stops
 // `cargo fmt` from following these modules into `vendor/`.
 #[rustfmt::skip]

@@ -128,7 +128,7 @@ lists the checks per kind of change.
 
 **Enforced.** Rust code uses rustfmt's default style for edition 2021. There
 is no `rustfmt.toml`, so every contributor's rustfmt produces the same result
-for the pinned toolchain (`channel = "1.95.0"` in
+for the pinned toolchain (`channel = "1.100.1"` in
 [rust-toolchain.toml](../rust-toolchain.toml), which installs the `rustfmt`
 component).
 
@@ -823,7 +823,7 @@ its commit and scope cannot be checked and goes stale silently.
 
 | Input | How it is pinned | Kind |
 | --- | --- | --- |
-| Rust toolchain | `channel = "1.95.0"` in `rust-toolchain.toml`; `rust-version = "1.95"` in `Cargo.toml` | Enforced: rustup installs exactly this version, and `release.py package` rejects a build whose `rustc` differs |
+| Rust toolchain | `channel = "1.100.1"` in `rust-toolchain.toml`; `rust-version = "1.100"` in `Cargo.toml` | Enforced: rustup installs exactly this version, and `release.py package` rejects a build whose `rustc` differs |
 | Crate graph | `Cargo.lock` is tracked (the `.gitignore` comment says so), and every Cargo build, test, Clippy, doc, size, bloat, and llvm-cov command in CI and `maskfile.md` passes `--locked` | Enforced: Cargo fails instead of changing the lockfile |
 | `nrf-softdevice`, `nrf-softdevice-s140` | Git `rev = "47d6121c6e823120e8b883a7ac75f44ce7daa3aa"`; `nrf-softdevice` is replaced by `vendor/nrf-softdevice` through `[patch]` | Enforced by Cargo |
 | GitHub Actions | Each `uses:` names a full commit SHA, never an annotated tag object, with a comment naming the exact release that SHA is | Enforced by the SHA; the comment is informational |

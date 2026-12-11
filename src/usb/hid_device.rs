@@ -49,7 +49,7 @@ bind_interrupts!(struct Irqs {
 pub type Vbus = &'static SoftwareVbusDetect;
 
 /// Concrete USB driver type used throughout the firmware.
-pub type UsbDriver = Driver<'static, peripherals::USBD, Vbus>;
+pub type UsbDriver = Driver<'static, Vbus>;
 
 static KB_STATE: StaticCell<State> = StaticCell::new();
 static MOUSE_STATE: StaticCell<State> = StaticCell::new();

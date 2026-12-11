@@ -73,7 +73,7 @@ pub fn new_twim(
         > + 'static,
     sda: Peri<'static, impl GpioPin>,
     scl: Peri<'static, impl GpioPin>,
-) -> twim::Twim<'static, TWISPI0> {
+) -> twim::Twim<'static> {
     let mut config = twim::Config::default();
     // Most SSD1306 modules carry their own I2C pull-ups, but a bare panel or
     // a module without them would leave the bus floating. The internal
@@ -98,7 +98,7 @@ pub fn new_twim(
 /// The display task: the sole owner of TWIM0 and the OLED, rendering the
 /// latest frame [`publish`] hands it.
 #[embassy_executor::task]
-pub async fn task(twim: twim::Twim<'static, TWISPI0>) -> ! {
+pub async fn task(twim: twim::Twim<'static>) -> ! {
     run(StopSafeI2c::new(twim)).await
 }
 
@@ -110,10 +110,10 @@ pub async fn task(twim: twim::Twim<'static, TWISPI0>) -> ! {
 /// the retry rewrite a buffer EasyDMA may still be reading during the stop
 /// sequence, and the next transfer would clear the pending STOPPED event and
 /// could finish early.
-pub struct StopSafeI2c<'d>(twim::Twim<'d, TWISPI0>);
+pub struct StopSafeI2c<'d>(twim::Twim<'d>);
 
 impl<'d> StopSafeI2c<'d> {
-    pub fn new(twim: twim::Twim<'d, TWISPI0>) -> Self {
+    pub fn new(twim: twim::Twim<'d>) -> Self {
         Self(twim)
     }
 }

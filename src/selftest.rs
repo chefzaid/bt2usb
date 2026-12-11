@@ -58,7 +58,7 @@ use embassy_nrf::{bind_interrupts, peripherals, twim, Peri};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use nrf_softdevice::ble::central;
 use nrf_softdevice::Softdevice;
-use sequential_storage::cache::NoCache;
+use sequential_storage::cache::Cache;
 use sequential_storage::map::{MapConfig, MapStorage};
 
 use crate::usb::hid_device;
@@ -286,7 +286,7 @@ async fn check_flash(sd: &Softdevice, tally: &mut Tally) {
     let flash = nrf_softdevice::Flash::take(sd);
     let map_config =
         const { MapConfig::new(config::STORAGE_FLASH_START..config::STORAGE_FLASH_END) };
-    let mut map = MapStorage::<u8, _, _>::new(flash, map_config, NoCache);
+    let mut map = MapStorage::<u8, _, _>::new(flash, map_config, Cache::new_uncached());
     // The scratch buffer must also fit the existing pairing blob, not just
     // our 16-byte test record, and be word aligned for the flash driver.
     let mut flash_buffer = sd_setup::FlashBuffer::<1024>::new();

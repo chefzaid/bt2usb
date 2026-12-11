@@ -14,12 +14,11 @@ all-features = true
 unmaintained = "all"
 yanked = "deny"
 ignore = [
-    # bare-metal 0.2.5, deprecated: cortex-m 0.7.9, which Cargo.lock selects,
-    # the newer 0.7.10 (the latest release, checked 2026-11-14), and cortex-m's
-    # main branch depend on it, and every Embassy crate and nrf-softdevice use
-    # cortex-m 0.7 (`links = "cortex-m"` allows one version per image). No
-    # patched version exists. Remove when a cortex-m release without it is
-    # adopted (ADR 0030).
+    # bare-metal 0.2.5, deprecated: cortex-m 0.7.10 (the latest 0.7 release)
+    # and cortex-m's main branch still depend on it, and every Embassy crate
+    # and nrf-softdevice use cortex-m 0.7 (`links = "cortex-m"` allows one
+    # version per image). No patched version exists. Remove when a cortex-m
+    # release without it is adopted (ADR 0030).
     "RUSTSEC-2026-0110",
 ]
 

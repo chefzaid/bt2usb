@@ -184,7 +184,7 @@ fixed inputs, and packaging rejects a build that differs:
 
 | Input | Value | Enforced by |
 | --- | --- | --- |
-| Toolchain | Rust `1.95.0` from [rust-toolchain.toml](../rust-toolchain.toml) | `BUILD-INFO.json` `rustc` must start with `rustc 1.95.0 ` |
+| Toolchain | Rust `1.100.1` from [rust-toolchain.toml](../rust-toolchain.toml) | `BUILD-INFO.json` `rustc` must start with `rustc 1.100.1 ` |
 | Dependencies | [Cargo.lock](../Cargo.lock), `--locked` | Lockfile hash must match the tagged source |
 | Target and features | `thumbv7em-none-eabihf`, `embedded` | The `embedded` job's build command; `stage` writes both as fixed values, so the packaging comparison checks the metadata, not how the files were actually built |
 | Profile | `release`: `opt-level = "s"`, fat LTO, one codegen unit, `debug = 2` | The `--release` build command; `stage` reads only `target/thumbv7em-none-eabihf/release` and records the fixed string `release` |

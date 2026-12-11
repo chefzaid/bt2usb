@@ -6,7 +6,7 @@ presents a standard USB keyboard, mouse, and consumer-control device to the PC,
 with an SSD1306 OLED and three buttons for pairing and status.
 
 [![CI](https://github.com/chefzaid/bt2usb/actions/workflows/ci.yml/badge.svg)](https://github.com/chefzaid/bt2usb/actions/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-1.95.0%20no__std-orange.svg)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/Rust-1.100.1%20no__std-orange.svg)](rust-toolchain.toml)
 [![MCU](https://img.shields.io/badge/MCU-nRF52840-blue.svg)](docs/hardware.md)
 [![SoftDevice](https://img.shields.io/badge/SoftDevice-S140%207.3.0-blue.svg)](docs/first-flash.md#1-softdevice-once-per-board)
 [![License](https://img.shields.io/badge/License-GPL%203.0-green.svg)](LICENSE)

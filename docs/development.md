@@ -66,7 +66,7 @@ it, and every command runs from the repository root.
 
 1. **No hardware: host tests.** Needs rustup on Linux, macOS, or Windows.
    rustup reads [rust-toolchain.toml](../rust-toolchain.toml) and selects Rust
-   1.95.0 with rustfmt, Clippy, and the ARM target; if that toolchain is
+   1.100.1 with rustfmt, Clippy, and the ARM target; if that toolchain is
    missing, install it as shown under [Toolchain](#toolchain). Then run
    `mask test`, or without mask (for example in PowerShell)
    `cargo test --locked --lib --tests`. `mask ci` adds formatting, the four
@@ -119,7 +119,7 @@ versions are pinned in three places that must change together: the `deps` and
 
 | Tool | Version and where it is pinned | Needed for |
 | --- | --- | --- |
-| Rust compiler and Cargo | 1.95.0: `channel` in `rust-toolchain.toml`; `rust-version = "1.95"` in `Cargo.toml` | Everything |
+| Rust compiler and Cargo | 1.100.1: `channel` in `rust-toolchain.toml`; `rust-version = "1.100"` in `Cargo.toml` | Everything |
 | rustfmt, Clippy | `components` in `rust-toolchain.toml` (toolchain profile `minimal`) | `mask fmt`, `mask clippy`, `mask ci`, CI |
 | `thumbv7em-none-eabihf` target | `targets` in `rust-toolchain.toml` | Bridge, self-test, and simulation builds |
 | LLVM tools component | Matches the pinned toolchain but is not listed in `rust-toolchain.toml`; added by `mask deps`, `mask coverage-install`, the devcontainer setup, and the CI embedded job | `cargo-llvm-cov`, `mask size`, CI's `llvm-objcopy` HEX conversion |
@@ -143,17 +143,17 @@ versions are pinned in three places that must change together: the `deps` and
 | GitHub CLI | A version with `gh attestation verify` | [Verifying a release](deployment.md#verify-before-flashing) |
 | VS Code `code` CLI, `xxd`, Dev Containers CLI | Not pinned | `mask devcontainer`, `mask devcontainer-build` |
 
-rustup reads `rust-toolchain.toml` in the repository and selects 1.95.0 with
+rustup reads `rust-toolchain.toml` in the repository and selects 1.100.1 with
 rustfmt, Clippy, and the ARM target. If that toolchain is missing, install it
 explicitly:
 
 ```sh
-rustup toolchain install 1.95.0 --profile minimal \
+rustup toolchain install 1.100.1 --profile minimal \
   --component clippy,rustfmt --target thumbv7em-none-eabihf
 ```
 
 Release packaging refuses build metadata whose recorded compiler is not the
-pinned 1.95.0, so do not override the toolchain (`cargo +stable`,
+pinned 1.100.1, so do not override the toolchain (`cargo +stable`,
 `RUSTUP_TOOLCHAIN`) for anything that becomes evidence. To reproduce CI's audit
 locally, install the same version; it reads [deny.toml](../deny.toml), so it
 fails on the same advisories, licenses, and sources:
@@ -427,7 +427,7 @@ parent directories and `$CARGO_HOME/config.toml`; a personal linker or
 
 | Section | Content |
 | --- | --- |
-| `[package]` | Edition 2021, `rust-version = "1.95"`, `license = "GPL-3.0-only"`, version used for release tags |
+| `[package]` | Edition 2021, `rust-version = "1.100"`, `license = "GPL-3.0-only"`, version used for release tags |
 | `[lib]` | `bt2usb` from `src/lib.rs`, the host-test library |
 | `[[bin]]` | `bt2usb` and `bt2usb-selftest` require `embedded`; `bt2usb-sim` requires `sim` |
 | `[features]` | `embedded`, `sim`, and `defmt`; no default features. Every firmware dependency except `heapless` is optional |

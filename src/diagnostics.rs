@@ -266,7 +266,7 @@ impl Counters {
     /// Count one more `counter` event.
     pub fn bump(&self, counter: Counter) {
         if let Some(count) = self.0.get(counter as usize) {
-            let _ = count.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
+            let _ = count.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
         }
     }
 

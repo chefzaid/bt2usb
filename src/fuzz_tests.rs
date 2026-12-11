@@ -247,7 +247,7 @@ fn cut_to_32_bytes(text: &str) -> &str {
 fn check_advertisement(data: &[u8]) {
     let found = structures(data);
     let hid = found.iter().any(|&(ad_type, value)| {
-        matches!(ad_type, 0x02 | 0x03) && value.chunks_exact(2).any(|uuid| uuid == [0x12, 0x18])
+        matches!(ad_type, 0x02 | 0x03) && value.as_chunks::<2>().0.contains(&[0x12, 0x18])
     });
     assert_eq!(contains_hid_service_uuid(data), hid);
 

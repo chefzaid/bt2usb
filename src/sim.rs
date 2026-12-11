@@ -58,7 +58,6 @@ use panic_probe as _; // panic handler → defmt
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{select, select3, Either3};
-use embassy_nrf::peripherals::UARTE0;
 use embassy_nrf::twim;
 use embassy_nrf::uarte::{self, Uarte};
 use embassy_nrf::{bind_interrupts, peripherals};
@@ -78,7 +77,7 @@ bind_interrupts!(struct Irqs {
 
 /// UART0, which Renode shows as the simulation's console. The UI loop and
 /// the coordinator loop both write to it, each line between their awaits.
-pub struct Console(RefCell<Uarte<'static, UARTE0>>);
+pub struct Console(RefCell<Uarte<'static>>);
 
 impl Console {
     /// Write one line. EasyDMA needs the source buffer in RAM, which a stack
@@ -111,17 +110,17 @@ pub fn uart_write_blocking(bytes: &[u8]) {
     };
     target.copy_from_slice(source);
     let uarte = embassy_nrf::pac::UARTE0;
-    uarte.events_endtx().write_value(0);
-    uarte.txd().ptr().write_value(buffer.as_ptr() as u32);
-    uarte.txd().maxcnt().write(|w| w.set_maxcnt(len as u16));
+    uarte.events_dma().tx().end().write_value(0);
+    uarte.dma().tx().ptr().write_value(buffer.as_ptr() as u32);
+    uarte.dma().tx().maxcnt().write(|w| w.set_maxcnt(len as _));
     // The register writes are volatile but the copy is not: without a fence
     // the compiler may move the copy past the start of the DMA, as
     // embassy-nrf's own blocking write guards against.
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-    uarte.tasks_starttx().write_value(1);
+    uarte.tasks_dma().tx().start().write_value(1);
     // Bounded, so a UART that never finishes cannot hang the report forever.
     for _ in 0..1_000_000 {
-        if uarte.events_endtx().read() != 0 {
+        if uarte.events_dma().tx().end().read() != 0 {
             break;
         }
     }

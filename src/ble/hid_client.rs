@@ -20,7 +20,7 @@ use super::hid_gatt::{
     notification, report_map, report_map_step, report_use, Fragment, ReportNotification, ReportUse,
     Subscription,
 };
-use super::long_read::{LongRead, MAX_ATTRIBUTE_LEN};
+use super::long_read::LongRead;
 use crate::ble::{device_info, BleErrorTag};
 use crate::diagnostics::{Counter, COUNTERS};
 use crate::hid;
@@ -119,11 +119,20 @@ impl Client for HidServiceClient {
         } else if uuid == Uuid::new_16(UUID_REPORT) {
             // A Report characteristic with a CCCD is a notifiable *input* report;
             // its Report Reference descriptor tells us the report ID + direction.
-            let _ = self.reports.push(ReportCharacteristic {
-                value_handle: characteristic.handle_value,
-                cccd_handle: descriptor_handle(descriptors, UUID_CCCD),
-                report_ref_handle: descriptor_handle(descriptors, UUID_REPORT_REFERENCE),
-            });
+            if self
+                .reports
+                .push(ReportCharacteristic {
+                    value_handle: characteristic.handle_value,
+                    cccd_handle: descriptor_handle(descriptors, UUID_CCCD),
+                    report_ref_handle: descriptor_handle(descriptors, UUID_REPORT_REFERENCE),
+                })
+                .is_err()
+            {
+                warn!(
+                    "HID service exposes more than {} reports; ignoring extra",
+                    MAX_REPORTS
+                );
+            }
         }
     }
 
@@ -156,11 +165,7 @@ impl HidServiceClient {
         conn: &Connection,
         descriptor: Option<&HidDescriptor>,
     ) -> Result<(), BleErrorTag> {
-        // Snapshot the (Copy) report list so we can fill `subscriptions` while
-        // iterating without aliasing `&mut self`.
-        let reports = self.reports.clone();
-
-        for report in reports.iter() {
+        for report in &self.reports {
             // Read this characteristic's Report Reference (0x2908) once: it gives
             // the report ID + direction (Input/Output/Feature).
             let report_ref = match report.report_ref_handle {
@@ -168,6 +173,9 @@ impl HidServiceClient {
                     let mut buf = [0u8; 2];
                     match gatt_client::read(conn, ref_handle, &mut buf).await {
                         Ok(n) => buf.get(..n).and_then(ReportReference::parse),
+                        Err(gatt_client::ReadError::Disconnected) => {
+                            return Err(BleErrorTag::ConnectFailed);
+                        }
                         Err(_) => None,
                     }
                 }
@@ -184,6 +192,9 @@ impl HidServiceClient {
                                 value_handle: report.value_handle,
                                 kind,
                             });
+                        }
+                        Err(gatt_client::WriteError::Disconnected) => {
+                            return Err(BleErrorTag::ConnectFailed);
                         }
                         Err(_) => {
                             warn!("Could not enable notifications on a report characteristic")
@@ -242,7 +253,8 @@ async fn read_report_map(
         return Ok(None);
     };
     let mut read = LongRead::new(conn.att_mtu()).map_err(|_| BleErrorTag::ReportMapReadFailed)?;
-    let mut buffer = [0u8; MAX_ATTRIBUTE_LEN];
+    // One Read / Read Blob response holds at most `ATT_MTU - 1` value bytes.
+    let mut buffer = [0u8; crate::sd_setup::ATT_MTU as usize - 1];
     loop {
         let result = gatt_client::read_by_offset(conn, handle, read.offset(), &mut buffer).await;
         let fragment = match result {
@@ -292,9 +304,10 @@ pub async fn discover_and_subscribe(
 
     // Force Report Protocol mode (1). Boot Protocol would route input to the
     // Boot Keyboard/Mouse Input Report characteristics, which we don't track.
+    // HIDS 1.0 Table 2.1 mandates Write Without Response for Protocol Mode.
     // Report Protocol is also the GATT default, so this is mostly defensive.
     if let Some(handle) = client.protocol_mode_handle {
-        match gatt_client::write(conn, handle, &[1u8]).await {
+        match gatt_client::write_without_response(conn, handle, &[1u8]).await {
             Ok(_) => info!("Set HID protocol to Report mode"),
             Err(_) => warn!("Could not set report protocol (using device default)"),
         }

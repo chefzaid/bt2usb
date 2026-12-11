@@ -47,7 +47,9 @@ pub fn merge_advertisement<A: PartialEq, const N: usize>(
         if let Some(name) = advertised_name(data) {
             existing.name = name;
         }
-        existing.rssi = rssi;
+        if rssi != RSSI_UNAVAILABLE {
+            existing.rssi = rssi;
+        }
         return false;
     }
     if !contains_hid_service_uuid(data) {

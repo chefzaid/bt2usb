@@ -62,6 +62,8 @@ static USB_POWER_HANDLER: StaticCell<UsbPowerHandler> = StaticCell::new();
 static USB_SUSPEND_SIGNAL: Signal<CriticalSectionRawMutex, bool> = Signal::new();
 /// Whether the host has suspended the bus (PC asleep).
 static USB_SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// Whether the host has enumerated and configured the device.
+static USB_CONFIGURED: AtomicBool = AtomicBool::new(false);
 /// Raised by the HID writer when input arrives while suspended; the USB device
 /// task answers it with a remote wakeup so a key press wakes the PC.
 static REMOTE_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -117,8 +119,8 @@ impl DeliveryQueue for EndpointMailbox {
     }
 
     fn failed(&self, epoch: u32, first_failure: bool) {
-        self.state.lock(|state| state.borrow_mut().failed(epoch));
-        if first_failure {
+        let current = self.state.lock(|state| state.borrow_mut().failed(epoch));
+        if current && first_failure {
             COUNTERS.bump(Counter::UsbWriteFailures);
             warn!("USB HID endpoint unavailable; retaining current input state");
         }
@@ -138,21 +140,19 @@ impl DeliveryQueue for EndpointMailbox {
 
 struct UsbReportSink {
     writer: HidWriter<'static, UsbDriver, 8>,
-    mouse: bool,
 }
 
 impl ReportSink for UsbReportSink {
     async fn write(&mut self, report: &HidReport) -> Result<(), ()> {
         let mut buf = [0u8; 8];
         let len = match report {
-            HidReport::Mouse(mouse) if self.mouse && host_requests::mouse_boot_protocol() => {
+            HidReport::Mouse(mouse) if host_requests::mouse_boot_protocol() => {
                 mouse.serialize_boot(&mut buf)
             }
             _ => report.serialize(&mut buf),
         };
-        // `serialize` and `serialize_boot` never report more than `buf` holds;
-        // a longer length would fail the write.
-        let bytes = buf.get(..len).ok_or(())?;
+        // Reject empty or oversized lengths rather than sending a 0-byte packet.
+        let bytes = buf.get(..len).filter(|b| !b.is_empty()).ok_or(())?;
         // Cancellation is safe for these single-packet reports with the pinned
         // embassy-nrf 0.7 HAL: EndpointIn::write only awaits wait_data_ready;
         // afterwards DMA copies synchronously and returns without another
@@ -170,21 +170,11 @@ impl RetryClock for UsbRetryClock {
 }
 
 pub(super) static KEYBOARD_DELIVERY: EndpointMailbox =
-    EndpointMailbox::new(HidReport::Keyboard(KeyboardReport {
-        modifier: 0,
-        reserved: 0,
-        keycodes: [0; 6],
-    }));
+    EndpointMailbox::new(HidReport::Keyboard(KeyboardReport::empty()));
 pub(super) static MOUSE_DELIVERY: EndpointMailbox =
-    EndpointMailbox::new(HidReport::Mouse(MouseReport {
-        buttons: 0,
-        x: 0,
-        y: 0,
-        wheel: 0,
-        pan: 0,
-    }));
+    EndpointMailbox::new(HidReport::Mouse(MouseReport::empty()));
 static CONSUMER_DELIVERY: EndpointMailbox =
-    EndpointMailbox::new(HidReport::Consumer(ConsumerReport { usage: 0 }));
+    EndpointMailbox::new(HidReport::Consumer(ConsumerReport::empty()));
 
 fn usb_available() -> bool {
     USB_CONFIGURED.load(Ordering::Relaxed) && !USB_SUSPENDED.load(Ordering::Relaxed)
@@ -197,9 +187,6 @@ fn replay_endpoints() {
 }
 
 struct UsbPowerHandler;
-
-/// Whether the host has enumerated and configured the device.
-static USB_CONFIGURED: AtomicBool = AtomicBool::new(false);
 
 /// True once the host has configured the device (enumeration finished), until
 /// it is reset or unplugged.
@@ -414,9 +401,9 @@ pub async fn hid_writer_task(
     // has type `!` and serves as this function's result.
     let (never, ..) = join4(
         dispatch_reports(report_rx),
-        endpoint_worker(keyboard, &KEYBOARD_DELIVERY, false),
-        endpoint_worker(mouse, &MOUSE_DELIVERY, true),
-        endpoint_worker(consumer, &CONSUMER_DELIVERY, false),
+        endpoint_worker(keyboard, &KEYBOARD_DELIVERY),
+        endpoint_worker(mouse, &MOUSE_DELIVERY),
+        endpoint_worker(consumer, &CONSUMER_DELIVERY),
     )
     .await;
     never
@@ -448,12 +435,6 @@ async fn dispatch_reports(
 async fn endpoint_worker(
     writer: HidWriter<'static, UsbDriver, 8>,
     mailbox: &'static EndpointMailbox,
-    mouse: bool,
 ) -> ! {
-    run_endpoint(
-        mailbox,
-        &mut UsbReportSink { writer, mouse },
-        &UsbRetryClock,
-    )
-    .await
+    run_endpoint(mailbox, &mut UsbReportSink { writer }, &UsbRetryClock).await
 }

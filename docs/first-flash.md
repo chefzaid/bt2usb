@@ -75,10 +75,9 @@ both. Self-test `[PASS]` lines are `info`; `[FAIL]` and `[SKIP]` lines are
   and 3, so those work as UP/DOWN/SELECT without extra switches. The firmware
   enables the internal pull-ups on the buttons and on SDA/SCL.
 
-- [ ] The OLED module answers at I2C address 0x3C. The self-test probes only
-      0x3C, and the firmware builds its display interface with the ssd1306
-      crate's default-address constructor (`I2CDisplayInterface::new` in
-      `src/ui/display.rs`), so a module strapped to 0x3D needs a code change.
+- [ ] The OLED module answers at I2C address 0x3C. Both the bridge and the
+      self-test address `ssd1306::ADDRESS` (`0x3C` in `src/ui/ssd1306.rs`), so
+      a module strapped to 0x3D needs a code change.
 - [ ] `mask probe-list` shows the probe. If it does not, see the probe row of
       the [recovery table](operations.md#recovery-and-diagnostics).
 
@@ -123,7 +122,7 @@ USB enumeration (up to 10 s), each button prompt (up to 20 s), and the BLE scan
 | Flash | `flash: no saved pairings yet` or `flash: saved pairing record present (N bytes)`, then `[PASS] flash: write, read-back and remove OK` | Write, read-back and remove all OK; saved pairings are only read | `[FAIL] flash:` with `reading the pairing region failed`, `write failed`, `read-back didn't match what was written`, or `remove failed`. The pairing region (pages 240–243, `0x000F0000–0x000F4000`, end exclusive) can't be used; check nothing else uses it on this board |
 | USB enumeration | `[PASS] usb enumeration: configured by the PC` | The PC lists "BT-to-USB HID Bridge" from "bt2usb" | `USB: no VBUS yet; plug the nRF USB port (not the debugger port) into the PC`, then `[FAIL] usb enumeration: not configured within 10 s: …` and `[SKIP] usb hid report: needs enumeration`. Wrong port, a charge-only cable, or a PC that blocks new USB devices |
 | USB report | `[PASS] usb hid report: idle mouse report accepted` | Idle mouse report accepted | `[FAIL] usb hid report: host never polled the endpoint (1 s)`: enumerated, but the host did not poll the mouse interface within 1 s. `[FAIL] usb hid report: endpoint write failed`: the endpoint returned an error. For either, check the PC's device manager for a driver error |
-| OLED ACK | `[PASS] oled i2c: SSD1306 acknowledged at 0x3C` | The display acknowledges its address | `[FAIL] oled i2c: no ACK at 0x3C: check SDA=P0.26, SCL=P0.27, VCC, GND (or a 0x3D module)`. A preceding `OLED I2C stalled; requesting STOP, display task degraded until DMA completes` means a transfer did not finish within 500 ms; SDA or SCL may be shorted or held low |
+| OLED ACK | `[PASS] oled i2c: SSD1306 acknowledged at 0x3C` | The display acknowledges its address | `[FAIL] oled i2c: no ACK at 0x3C: check SDA=P0.26, SCL=P0.27, VCC, GND (or a 0x3D module)` followed by `[SKIP] oled render: needs OLED ACK`. A preceding `OLED I2C stalled; requesting STOP, display task degraded until DMA completes` means a transfer did not finish within 500 ms; SDA or SCL may be shorted or held low |
 | OLED render | `[PASS] oled render: initialization and Home framebuffer sent` | The Home screen appears: `bt2usb / Idle`, `SELECT: scan`, `UP: saved devices` | `[FAIL] oled render: SSD1306 initialization failed` or `framebuffer transfer failed`. Runs only after the ACK stage passes |
 | Buttons (×3) | `>>> press button UP (P0.11) now (20 s)`, then `[PASS] button UP (P0.11): press detected`; the same for `button DOWN (P0.12)` and `button SELECT (P0.24)` | Each press is seen when prompted | `[FAIL] … reads pressed at rest: shorted to GND or wrong pin` (no prompt follows). `[SKIP] … no press seen: check wiring to GND`: no press arrived in 20 s |
 | BLE scan | `BLE: scanning 8 s; …`, one `BLE: HID device 'NAME' (RSSI -NN)` per HID device, `BLE: N advertisements, M HID devices`, then `[PASS] ble scan: radio receives advertisements` | Some advertisements heard; HID devices listed | `[FAIL] ble scan: heard nothing in 8 s: check the antenna, or test near any BLE device`, or `SoftDevice refused to scan`. Put a keyboard in pairing mode during the scan to see it listed by name |

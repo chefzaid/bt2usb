@@ -45,6 +45,41 @@ class Document:
         return line in self.skipped_lines
 
 
+def _blank_inline_code(line: str, base: int, spans: list[tuple[int, str]]) -> str:
+    """Blank inline backtick code spans on one line, matching exact tick counts."""
+    out: list[str] = []
+    i = 0
+    length = len(line)
+    while i < length:
+        if line[i] != "`":
+            out.append(line[i])
+            i += 1
+            continue
+        start = i
+        while i < length and line[i] == "`":
+            i += 1
+        ticks = i - start
+        end = i
+        found = -1
+        while end < length:
+            if line[end] == "`":
+                run_start = end
+                while end < length and line[end] == "`":
+                    end += 1
+                if end - run_start == ticks:
+                    found = run_start
+                    break
+            else:
+                end += 1
+        if found != -1:
+            spans.append((base + start, line[i:found]))
+            out.append(" " * (end - start))
+            i = end
+        else:
+            out.append("`" * ticks)
+    return "".join(out)
+
+
 def split_code(text: str) -> tuple[str, list[tuple[int, str]], list[tuple[int, str]]]:
     """Blank fenced blocks and code spans, keeping offsets and line breaks.
 
@@ -60,21 +95,22 @@ def split_code(text: str) -> tuple[str, list[tuple[int, str]], list[tuple[int, s
         stripped = line.lstrip()
         marker = re.match(r"(`{3,}|~{3,})", stripped)
         if fence is None and marker:
-            fence = marker.group(1)
-            out.append(blank(line))
-        elif fence is not None:
-            if stripped.startswith(fence):
+            candidate = marker.group(1)
+            info = stripped[len(candidate) :]
+            if candidate[0] == "~" or "`" not in info:
+                fence = candidate
+                out.append(blank(line))
+                offset += len(line)
+                continue
+        if fence is not None:
+            close = re.match(rf"^{re.escape(fence[0])}{{{len(fence)},}}\s*$", stripped)
+            if close:
                 fence = None
             else:
-                fenced.append((number, line.rstrip("\n")))
+                fenced.append((number, line.rstrip("\r\n")))
             out.append(blank(line))
         else:
-
-            def keep(match: re.Match[str], base: int = offset) -> str:
-                spans.append((base + match.start(), match.group(2)))
-                return blank(match.group(0))
-
-            out.append(re.sub(r"(`+)(.+?)\1", keep, line))
+            out.append(_blank_inline_code(line, offset, spans))
         offset += len(line)
     return "".join(out), spans, fenced
 
@@ -107,18 +143,19 @@ def history_lines(text: str, prose: str) -> set[int]:
 
 def table_rows(doc: Document, heading: str) -> list[tuple[int, list[str]]]:
     """Rows of the first table under ``heading``, as (line, raw cells)."""
-    lines = doc.text.splitlines()
     rows: list[tuple[int, list[str]]] = []
     inside = False
-    for number, line in enumerate(lines, start=1):
-        if re.match(rf"^#{{1,6}}\s+{re.escape(heading)}\s*$", line):
+    pairs = zip(doc.text.splitlines(), doc.prose.splitlines())
+    for number, (line, blanked) in enumerate(pairs, start=1):
+        is_heading = bool(re.match(r"^#{1,6}\s", blanked))
+        if is_heading and re.match(rf"^#{{1,6}}\s+{re.escape(heading)}\s*$", line):
             inside = True
             continue
         if not inside:
             continue
-        if line.startswith("#"):
+        if is_heading:
             break
-        if line.startswith("|"):
+        if blanked.startswith("|"):
             cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
             if not all(re.fullmatch(r":?-+:?", cell) for cell in cells):
                 rows.append((number, cells))
@@ -129,8 +166,11 @@ def table_rows(doc: Document, heading: str) -> list[tuple[int, list[str]]]:
 
 def heading_line(doc: Document, heading: str) -> int:
     """The line of ``heading`` in ``doc``, or 1 when it is missing."""
-    for number, line in enumerate(doc.text.splitlines(), start=1):
-        if re.match(rf"^#{{1,6}}\s+{re.escape(heading)}\s*$", line):
+    pairs = zip(doc.text.splitlines(), doc.prose.splitlines())
+    for number, (line, blanked) in enumerate(pairs, start=1):
+        if re.match(r"^#{1,6}\s", blanked) and re.match(
+            rf"^#{{1,6}}\s+{re.escape(heading)}\s*$", line
+        ):
             return number
     return 1
 

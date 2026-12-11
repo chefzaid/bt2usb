@@ -24,7 +24,7 @@ cargo install --locked cargo-llvm-cov --version 0.9.1
 
 echo "→ Installing cargo-binutils (objcopy, nm, size)..."
 cargo install --locked cargo-binutils --version 0.4.0
-rustup component add llvm-tools llvm-tools-preview
+rustup component add llvm-tools
 
 # - Setup udev rules for probe access (requires privileged container) ----
 echo "→ Setting up probe-rs udev rules..."

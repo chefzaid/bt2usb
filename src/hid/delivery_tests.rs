@@ -3,7 +3,9 @@
 use super::*;
 use crate::hid::{consumer::ConsumerReport, keyboard::KeyboardReport};
 use core::cell::{Cell, RefCell};
-use core::task::{Context, Waker};
+use core::future::poll_fn;
+use core::pin::pin;
+use core::task::{Context, Poll, Waker};
 use std::rc::Rc;
 use std::vec::Vec;
 

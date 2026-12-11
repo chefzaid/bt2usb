@@ -9,7 +9,7 @@
 //! ([`crate::hid::host_leds`]). A USB bus reset returns both interfaces to
 //! report protocol and the LEDs to all off ([`reset`]).
 
-use super::hid_device::{KEYBOARD_DELIVERY, MOUSE_DELIVERY};
+use super::hid_device::{EndpointMailbox, KEYBOARD_DELIVERY, MOUSE_DELIVERY};
 use crate::hid::host_leds::HostLeds;
 use crate::hid::keyboard::KeyboardLeds;
 use core::future::Future;
@@ -54,22 +54,14 @@ pub fn keyboard_led_receiver() -> Option<LedReceiver> {
 
 /// Boot-protocol negotiation for keyboard/mouse, plus keyboard LED output.
 pub(super) struct BootRequestHandler {
-    keyboard: bool,
-}
-
-impl BootRequestHandler {
-    fn boot_state(&self) -> &'static AtomicBool {
-        if self.keyboard {
-            &KEYBOARD_BOOT_PROTOCOL
-        } else {
-            &MOUSE_BOOT_PROTOCOL
-        }
-    }
+    boot_protocol: &'static AtomicBool,
+    delivery: &'static EndpointMailbox,
+    accepts_leds: bool,
 }
 
 impl RequestHandler for BootRequestHandler {
     fn get_protocol(&self) -> HidProtocolMode {
-        if self.boot_state().load(Ordering::Relaxed) {
+        if self.boot_protocol.load(Ordering::Relaxed) {
             HidProtocolMode::Boot
         } else {
             HidProtocolMode::Report
@@ -77,19 +69,15 @@ impl RequestHandler for BootRequestHandler {
     }
 
     fn set_protocol(&mut self, protocol: HidProtocolMode) -> OutResponse {
-        self.boot_state()
+        self.boot_protocol
             .store(protocol == HidProtocolMode::Boot, Ordering::Relaxed);
-        if self.keyboard {
-            KEYBOARD_DELIVERY.replay();
-        } else {
-            MOUSE_DELIVERY.replay();
-        }
+        self.delivery.replay();
         OutResponse::Accepted
     }
 
     fn set_report(&mut self, id: ReportId, data: &[u8]) -> OutResponse {
         // Only the keyboard has an output report, and it has no report ID.
-        if !self.keyboard || id != ReportId::Out(0) {
+        if !self.accepts_leds || id != ReportId::Out(0) {
             return OutResponse::Rejected;
         }
         let Some(leds) = KeyboardLeds::from_output_report(data) else {
@@ -114,13 +102,21 @@ static MOUSE_BOOT_PROTOCOL: AtomicBool = AtomicBool::new(false);
 /// The keyboard interface's request handler; call once, when building the
 /// USB device.
 pub(super) fn keyboard_handler() -> &'static mut BootRequestHandler {
-    KEYBOARD_HANDLER.init(BootRequestHandler { keyboard: true })
+    KEYBOARD_HANDLER.init(BootRequestHandler {
+        boot_protocol: &KEYBOARD_BOOT_PROTOCOL,
+        delivery: &KEYBOARD_DELIVERY,
+        accepts_leds: true,
+    })
 }
 
-/// The mouse interface's request handler; call once, when building the USB
-/// device.
+/// The mouse interface's request handler; call once, when building the
+/// USB device.
 pub(super) fn mouse_handler() -> &'static mut BootRequestHandler {
-    MOUSE_HANDLER.init(BootRequestHandler { keyboard: false })
+    MOUSE_HANDLER.init(BootRequestHandler {
+        boot_protocol: &MOUSE_BOOT_PROTOCOL,
+        delivery: &MOUSE_DELIVERY,
+        accepts_leds: false,
+    })
 }
 
 /// Whether the host selected the boot protocol for the mouse interface, so

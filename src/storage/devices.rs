@@ -130,7 +130,7 @@ impl StoredBond {
 }
 
 /// One paired device: where to reconnect, what to show, and its bond.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredDevice {
     pub address: PeerAddress,
     pub name: String<32>,
@@ -332,36 +332,67 @@ impl DeviceList {
         if let Some(bond) = device.bond {
             device.address = bond.identity;
         }
-        if let Some(existing) = self.devices.iter_mut().find(|stored| {
-            stored.address == device.address
+        let matches = |stored: &StoredDevice, incoming: &StoredDevice| {
+            stored.address == incoming.address
                 || stored
                     .bond
-                    .is_some_and(|bond| bond.matches(device.address, resolve))
-                || device
+                    .is_some_and(|bond| bond.matches(incoming.address, resolve))
+                || incoming
                     .bond
                     .is_some_and(|bond| bond.matches(stored.address, resolve))
-        }) {
-            // RSSI changes on every reconnect and is only a hint, so it alone
-            // must not cause a flash write.
-            let address_changed = existing.address != device.address;
-            let name_changed = existing.name != device.name;
-            let bond_changed = device.bond.is_some() && existing.bond != device.bond;
-            let bond_replaced = bond_changed && existing.bond.is_some();
-            existing.last_rssi = device.last_rssi;
-            existing.address = device.address;
-            if name_changed {
-                existing.name = device.name;
+        };
+        if let Some(first) = self
+            .devices
+            .iter()
+            .position(|stored| matches(stored, &device))
+        {
+            let mut merged_bond = None;
+            let mut bond_replaced = false;
+            let mut collapsed = false;
+            for i in (first + 1..self.devices.len()).rev() {
+                if self.devices.get(i).is_some_and(|s| matches(s, &device)) {
+                    let dup = self.devices.remove(i);
+                    collapsed = true;
+                    if let Some(dup_bond) = dup.bond {
+                        if device.bond.is_some_and(|b| b != dup_bond) {
+                            bond_replaced = true;
+                        }
+                        if merged_bond.is_none() {
+                            merged_bond = Some(dup_bond);
+                        }
+                    }
+                }
             }
-            if bond_changed {
-                existing.bond = device.bond;
-            }
-            if address_changed || name_changed || bond_changed {
-                self.dirty = true;
-                return if bond_replaced {
-                    AddOutcome::BondReplaced
-                } else {
-                    AddOutcome::Updated
-                };
+            if let Some(existing) = self.devices.get_mut(first) {
+                let kept_bond = existing.bond.or(merged_bond);
+                let target_address = device
+                    .bond
+                    .or(kept_bond)
+                    .map_or(device.address, |bond| bond.identity);
+                // RSSI changes on every reconnect and is only a hint, so it alone
+                // must not cause a flash write.
+                let address_changed = existing.address != target_address;
+                let name_changed = existing.name != device.name;
+                let next_bond = device.bond.or(kept_bond);
+                let bond_changed = existing.bond != next_bond;
+                bond_replaced |=
+                    device.bond.is_some() && kept_bond.is_some() && device.bond != kept_bond;
+                existing.last_rssi = device.last_rssi;
+                existing.address = target_address;
+                if name_changed {
+                    existing.name = device.name;
+                }
+                if bond_changed {
+                    existing.bond = next_bond;
+                }
+                if address_changed || name_changed || bond_changed || collapsed {
+                    self.dirty = true;
+                    return if bond_replaced {
+                        AddOutcome::BondReplaced
+                    } else {
+                        AddOutcome::Updated
+                    };
+                }
             }
             return AddOutcome::Unchanged;
         }
@@ -440,15 +471,11 @@ impl DeviceList {
         }
         let mut offset = 1;
         for _ in 0..count {
-            let Some(&name_len) = data.get(offset + 8) else {
-                return false;
-            };
-            let end = offset + 9 + name_len as usize;
-            let Some((device, _)) = data.get(offset..end).and_then(codec::decode_base) else {
+            let Some((device, len)) = data.get(offset..).and_then(codec::decode_base) else {
                 return false;
             };
             self.add(device, resolve);
-            offset = end;
+            offset += len;
         }
         offset == data.len()
     }

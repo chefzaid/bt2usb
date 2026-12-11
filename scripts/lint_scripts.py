@@ -93,15 +93,15 @@ def padded(recipe: Recipe) -> str:
 
 
 def tracked(root: Path, pattern: str) -> list[str]:
-    """Tracked files matching a git pathspec, where ``*`` also crosses ``/``."""
+    """Tracked and unignored files matching a git pathspec, where ``*`` crosses ``/``."""
     listed = subprocess.run(
-        ["git", "ls-files", "--", pattern],
+        ["git", "ls-files", "-co", "--exclude-standard", "--", pattern],
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
-    ).stdout.split()
-    return sorted(listed)
+    ).stdout.splitlines()
+    return sorted(path for path in listed if path and (root / path).is_file())
 
 
 def run(command: list[str], root: Path, stdin: str | None = None) -> tuple[int, str]:
@@ -150,11 +150,14 @@ def main(argv: list[str] | None = None) -> int:
     ruff, shellcheck = tools["ruff"], tools["shellcheck"]
     scripts = tracked(root, "*.sh")
     python = tracked(root, "*.py")
-    steps = [
-        ("Ruff lint", [ruff, "check", *python]),
-        ("Ruff format", [ruff, "format", "--check", *python]),
-        ("ShellCheck scripts", [shellcheck, *scripts]),
-    ]
+    steps: list[tuple[str, list[str]]] = []
+    if python:
+        steps += [
+            ("Ruff lint", [ruff, "check", *python]),
+            ("Ruff format", [ruff, "format", "--check", *python]),
+        ]
+    if scripts:
+        steps.append(("ShellCheck scripts", [shellcheck, *scripts]))
     failed: list[str] = []
     for label, command in steps:
         status, output = run(command, root)

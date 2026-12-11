@@ -14,7 +14,7 @@ Common development tasks for the bt2usb Bluetooth-to-USB HID bridge.
     * desc: Build release firmware (optimized for size)
 
 ```bash
-if [[ "${release}" == "true" ]]; then
+if [[ "${release:-false}" == "true" ]]; then
     ./scripts/run-tool.sh cargo build --locked --features embedded --target thumbv7em-none-eabihf --release
 else
     ./scripts/run-tool.sh cargo build --locked --features embedded --target thumbv7em-none-eabihf
@@ -40,7 +40,7 @@ set) and the checkout and Cargo home paths remapped, so the ELF files in
 commit byte for byte ([reproducing a release](docs/deployment.md#reproducing-a-release-build)).
 
 ```bash
-"$(command -v python3 || command -v python)" scripts/release.py build
+"$(command -v python3 || command -v python)" -B scripts/release.py build
 ```
 
 ## run
@@ -53,7 +53,7 @@ commit byte for byte ([reproducing a release](docs/deployment.md#reproducing-a-r
     * desc: Build and flash release firmware (optimized for size)
 
 ```bash
-if [[ "${release}" == "true" ]]; then
+if [[ "${release:-false}" == "true" ]]; then
     ./scripts/run-tool.sh cargo run --locked --features embedded --target thumbv7em-none-eabihf --release --bin bt2usb
 else
     ./scripts/run-tool.sh cargo run --locked --features embedded --target thumbv7em-none-eabihf --bin bt2usb
@@ -153,6 +153,7 @@ export BT2USB_FUZZ_CASES="${BT2USB_FUZZ_CASES:-1000000}"
 - `--json` - Output JSON format for CI integration
 
 ```bash
+set -e
 # Try cargo-llvm-cov first (cross-platform), fallback to tarpaulin
 if ./scripts/run-tool.sh cargo llvm-cov --version >/dev/null 2>&1; then
     if [[ "${html:-false}" == "true" ]]; then
@@ -187,18 +188,7 @@ fi
 > Generate HTML coverage report
 
 ```bash
-if ./scripts/run-tool.sh cargo llvm-cov --version >/dev/null 2>&1; then
-    ./scripts/run-tool.sh cargo llvm-cov --locked --lib --tests --html --output-dir coverage-html
-    echo "Coverage report: coverage-html/html/index.html"
-elif ./scripts/run-tool.sh cargo tarpaulin --version >/dev/null 2>&1; then
-    ./scripts/run-tool.sh cargo tarpaulin --locked --lib --tests --out Html --output-dir coverage
-    echo "Coverage report: coverage/tarpaulin-report.html"
-else
-    echo "No coverage tool found. Install one of:"
-    echo "  mask coverage-install   (cargo-llvm-cov, recommended)"
-    echo "  cargo install --locked cargo-tarpaulin --version 0.37.5   (Linux only)"
-    exit 1
-fi
+$MASK coverage --html
 ```
 
 ## coverage-json
@@ -206,18 +196,7 @@ fi
 > Generate JSON coverage report
 
 ```bash
-if ./scripts/run-tool.sh cargo llvm-cov --version >/dev/null 2>&1; then
-    ./scripts/run-tool.sh cargo llvm-cov --locked --lib --tests --json --output-path coverage.json
-    echo "Coverage report: coverage.json"
-elif ./scripts/run-tool.sh cargo tarpaulin --version >/dev/null 2>&1; then
-    ./scripts/run-tool.sh cargo tarpaulin --locked --lib --tests --out Json --output-dir coverage
-    echo "Coverage report: coverage/coverage.json"
-else
-    echo "No coverage tool found. Install one of:"
-    echo "  mask coverage-install   (cargo-llvm-cov, recommended)"
-    echo "  cargo install --locked cargo-tarpaulin --version 0.37.5   (Linux only)"
-    exit 1
-fi
+$MASK coverage --json
 ```
 
 ## coverage-install
@@ -228,7 +207,7 @@ fi
 set -e
 echo "Installing cargo-llvm-cov (recommended, cross-platform)..."
 ./scripts/run-tool.sh cargo install --locked cargo-llvm-cov --version 0.9.1
-./scripts/run-tool.sh rustup component add llvm-tools-preview
+./scripts/run-tool.sh rustup component add llvm-tools
 echo "Done! Run 'mask coverage' to generate reports."
 ```
 
@@ -255,7 +234,7 @@ set -e
 > Format the bt2usb package (vendored code is not touched)
 
 ```bash
-./scripts/run-tool.sh cargo fmt
+./scripts/run-tool.sh cargo fmt --package bt2usb
 ```
 
 ## fmt-check
@@ -263,7 +242,7 @@ set -e
 > Check formatting without modifying files
 
 ```bash
-./scripts/run-tool.sh cargo fmt -- --check
+./scripts/run-tool.sh cargo fmt --package bt2usb -- --check
 ```
 
 ## clean
@@ -316,6 +295,7 @@ bash scripts/install-renode.sh
 > Build the SoftDevice-free simulation firmware for Renode (Layer 3, no hardware)
 
 ```bash
+set -e
 ./scripts/run-tool.sh cargo build --locked --features sim --target thumbv7em-none-eabihf
 echo "Sim ELF: target/thumbv7em-none-eabihf/debug/bt2usb-sim"
 ```
@@ -330,6 +310,7 @@ window, and `sysbus.twi0.oled Text` in the monitor prints what the simulated
 OLED shows. No probe or board needed. See docs/testing.md.
 
 ```bash
+set -e
 ./scripts/run-tool.sh cargo build --locked --features sim --target thumbv7em-none-eabihf
 if command -v renode >/dev/null 2>&1; then
     renode renode/bt2usb-sim.resc
@@ -350,6 +331,7 @@ simulated MCU and that the simulated OLED shows each screen's text. Suitable
 for CI. Requires `renode-test` on PATH (ships with Renode).
 
 ```bash
+set -e
 ./scripts/run-tool.sh cargo build --locked --features sim --target thumbv7em-none-eabihf
 if command -v renode-test >/dev/null 2>&1; then
     renode-test renode/bt2usb-sim.robot
@@ -377,9 +359,10 @@ SD_HEX="s140_nrf52_7.3.0_softdevice.hex"
 
 if [ ! -f "$SD_HEX" ]; then
     echo "Downloading SoftDevice S140 v7.3.0..."
-    curl -fL --retry 3 "$SD_URL" -o softdevice.zip
-    unzip -o softdevice.zip "$SD_HEX"
-    rm softdevice.zip
+    tmp_zip="$(mktemp)"
+    trap 'rm -f "$tmp_zip"' EXIT
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 "$SD_URL" -o "$tmp_zip"
+    unzip -o "$tmp_zip" "$SD_HEX"
 fi
 
 echo "Flashing SoftDevice..."
@@ -392,7 +375,7 @@ echo "Done! SoftDevice is ready."
 > Open the project in VS Code devcontainer
 
 ```bash
-code --folder-uri "vscode-remote://dev-container+$(printf '%s' "$PWD" | xxd -p -c 256)/workspaces/bt2usb"
+code --folder-uri "vscode-remote://dev-container+$(printf '%s' "$PWD" | xxd -p -c 0)/workspaces/bt2usb"
 ```
 
 ## devcontainer-build
@@ -458,8 +441,8 @@ each finding.
 ```bash
 set -e
 py="$(command -v python3 || command -v python)"
-"$py" -m unittest discover -s scripts -p "check_docs_test.py"
-"$py" scripts/check_docs.py
+"$py" -B -m unittest discover -s scripts -p "check_docs*_test.py"
+"$py" -B scripts/check_docs.py
 ```
 
 ## lint-scripts
@@ -476,8 +459,8 @@ here. Needs Ruff and ShellCheck on `PATH`; CI pins Ruff 0.16.9 and ShellCheck
 ```bash
 set -e
 py="$(command -v python3 || command -v python)"
-"$py" -m unittest discover -s scripts -p "lint_scripts_test.py"
-"$py" scripts/lint_scripts.py
+"$py" -B -m unittest discover -s scripts -p "lint_scripts_test.py"
+"$py" -B scripts/lint_scripts.py
 ```
 
 ## ci
@@ -487,7 +470,7 @@ py="$(command -v python3 || command -v python)"
 ```bash
 set -e
 echo "=== Checking format ==="
-./scripts/run-tool.sh cargo fmt -- --check
+./scripts/run-tool.sh cargo fmt --package bt2usb -- --check
 echo "=== Running clippy ==="
 ./scripts/run-tool.sh cargo clippy --locked --lib --tests -- -D warnings
 ./scripts/run-tool.sh cargo clippy --locked --features embedded --target thumbv7em-none-eabihf -- -D warnings
@@ -496,16 +479,9 @@ echo "=== Running clippy ==="
 echo "=== Running tests ==="
 ./scripts/run-tool.sh cargo test --locked --lib --tests
 echo "=== Checking documentation ==="
-export RUSTDOCFLAGS="-D warnings"
-doc=(./scripts/run-tool.sh cargo doc --locked --no-deps --document-private-items)
-arm=(--target thumbv7em-none-eabihf)
-"${doc[@]}" --lib
-"${doc[@]}" --features embedded "${arm[@]}" --lib
-"${doc[@]}" --features embedded "${arm[@]}" --bin bt2usb --bin bt2usb-selftest
-"${doc[@]}" --features sim "${arm[@]}" --bin bt2usb-sim
-unset RUSTDOCFLAGS
+$MASK rustdoc-check
 echo "=== Checking Markdown documentation ==="
-"$(command -v python3 || command -v python)" scripts/check_docs.py
+"$(command -v python3 || command -v python)" -B scripts/check_docs.py
 echo "=== Building release ==="
 ./scripts/run-tool.sh cargo build --locked --features embedded --target thumbv7em-none-eabihf --release
 ./scripts/run-tool.sh cargo build --locked --features sim --target thumbv7em-none-eabihf

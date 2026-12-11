@@ -12,8 +12,8 @@ shift
 resolve_tool_path() {
 	local name="$1"
 
-	if command -v "$name" >/dev/null 2>&1; then
-		command -v "$name"
+	if type -P "$name" >/dev/null 2>&1; then
+		type -P "$name"
 		return 0
 	fi
 
@@ -42,7 +42,7 @@ resolve_tool_path() {
 
 	local candidate
 	for candidate in "${candidates[@]}"; do
-		if [ -x "$candidate" ]; then
+		if [ -f "$candidate" ] && [ -x "$candidate" ]; then
 			printf '%s\n' "$candidate"
 			return 0
 		fi
@@ -55,7 +55,7 @@ resolve_tool_path() {
 		if windows_profile="$(cmd.exe /d /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')" &&
 			windows_profile_unix="$(wslpath -u "$windows_profile" 2>/dev/null)"; then
 			for candidate in "$windows_profile_unix/.cargo/bin/$name" "$windows_profile_unix/.cargo/bin/$name.exe"; do
-				if [ -x "$candidate" ]; then
+				if [ -f "$candidate" ] && [ -x "$candidate" ]; then
 					printf '%s\n' "$candidate"
 					return 0
 				fi

@@ -13,6 +13,10 @@
 
 /// Keyboard report size in bytes.
 pub const KEYBOARD_REPORT_SIZE: usize = 8;
+/// HID Keyboard ErrorRollOver usage (also the start of error codes 1..=3).
+pub const ERROR_ROLLOVER: u8 = 1;
+/// First regular keyboard key usage code (`0` is no key, `1..=3` are errors).
+pub const FIRST_KEY_USAGE: u8 = 4;
 
 /// Standard USB HID boot-protocol keyboard report.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -28,7 +32,6 @@ pub struct KeyboardReport {
 
 impl KeyboardReport {
     /// Create an empty (all-keys-released) report.
-    #[cfg(test)]
     pub const fn empty() -> Self {
         Self {
             modifier: 0,
@@ -64,8 +67,8 @@ impl KeyboardReport {
         })
     }
 
-    /// Serialise into a byte slice for USB HID transmission.
-    /// Returns the number of bytes written (always 8).
+    /// Serialize into a byte slice for USB HID transmission.
+    /// Returns the number of bytes written (8, or 0 if `buf` is too small).
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
         let Some([modifier, reserved, keycodes @ ..]) =
             buf.first_chunk_mut::<KEYBOARD_REPORT_SIZE>()

@@ -25,12 +25,16 @@ def count_items(doc: Document) -> dict[str, list[int]]:
     """Done, open, and open P0 items under each ``## `` heading, in order."""
     sections: dict[str, list[int]] = {}
     current = None
-    for line in doc.prose.splitlines():
-        heading = re.match(r"^## (.+?)\s*$", line)
-        if heading:
-            current = sections.setdefault(heading.group(1), [0, 0, 0])
+    pairs = zip(doc.text.splitlines(), doc.prose.splitlines())
+    for number, (source, blanked) in enumerate(pairs, start=1):
+        if blanked.startswith("## "):
+            heading = re.match(r"^## (.+?)\s*$", source)
+            if heading:
+                current = sections.setdefault(heading.group(1), [0, 0, 0])
+                continue
+        if doc.skipped(number):
             continue
-        item = ITEM.match(line)
+        item = ITEM.match(blanked)
         if item and current is not None:
             done = item.group("state") == "x"
             current[0 if done else 1] += 1

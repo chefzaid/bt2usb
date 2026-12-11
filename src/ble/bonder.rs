@@ -16,17 +16,17 @@ use core::cell::RefCell;
 
 use crate::ble::bond_table::{BondTable, Inserted, LinkFlags, BOND_SLOTS};
 use crate::ble::conn_params::{self, ConnParamLimits, ConnParams};
-use crate::config;
-use crate::config::{BLE_MAX_CONNECTIONS, MAX_PAIRED_DEVICES};
+use crate::config::{self, BLE_MAX_CONNECTIONS, MAX_PAIRED_DEVICES};
 use crate::storage::{irk_present, is_identity_address, BondInfo};
 use defmt::{info, warn};
+use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
+use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use heapless::Vec;
 use nrf_softdevice::ble::security::{IoCapabilities, SecurityHandler};
 use nrf_softdevice::ble::{
     Address, Connection, EncryptionInfo, IdentityKey, MasterId, SecurityMode,
 };
 use nrf_softdevice::raw;
-use static_cell::StaticCell;
 
 /// What the bridge grants when a peripheral asks to change the connection
 /// parameters: the configured interval range (or, for a peripheral that asks
@@ -47,7 +47,7 @@ const PEER_CONN_PARAM_LIMITS: ConnParamLimits = ConnParamLimits {
 /// no private address ([`irk_present`]). Every match of a bond against an
 /// address goes through it.
 pub(crate) fn key_matches(key: &IdentityKey, address: Address) -> bool {
-    key.is_match(address) && (irk_present(&key.as_raw().id_info.irk) || key.addr == address)
+    (irk_present(&key.as_raw().id_info.irk) || key.addr == address) && key.is_match(address)
 }
 
 /// Whether a security mode encrypts the link. Signed modes authenticate
@@ -61,11 +61,11 @@ pub(crate) fn encrypts(mode: SecurityMode) -> bool {
 }
 
 /// One flag per connection, by peer address.
-type Flags = RefCell<LinkFlags<Address, BLE_MAX_CONNECTIONS>>;
+type Flags = BlockingMutex<ThreadModeRawMutex, RefCell<LinkFlags<Address, BLE_MAX_CONNECTIONS>>>;
 
 pub(crate) struct Bonder {
     /// The saved devices' keys and those of pairings not saved yet.
-    peers: RefCell<BondTable<BondInfo, BOND_SLOTS>>,
+    peers: BlockingMutex<ThreadModeRawMutex, RefCell<BondTable<BondInfo, BOND_SLOTS>>>,
     /// Links whose pairing named an identity the store refuses, until
     /// [`Self::take_refused`] reports them.
     refused: Flags,
@@ -75,11 +75,11 @@ pub(crate) struct Bonder {
 }
 
 impl Bonder {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
-            peers: RefCell::new(BondTable::new()),
-            refused: RefCell::new(LinkFlags::new()),
-            keys_rejected: RefCell::new(LinkFlags::new()),
+            peers: BlockingMutex::new(RefCell::new(BondTable::new())),
+            refused: BlockingMutex::new(RefCell::new(LinkFlags::new())),
+            keys_rejected: BlockingMutex::new(RefCell::new(LinkFlags::new())),
         }
     }
 
@@ -88,82 +88,98 @@ impl Bonder {
     /// used ([`key_matches`]).
     pub(crate) fn same_peer(&self, a: Address, b: Address) -> bool {
         a == b
-            || self
-                .peers
-                .borrow()
-                .iter()
-                .any(|bond| key_matches(&bond.peer_id, a) && key_matches(&bond.peer_id, b))
+            || self.peers.lock(|peers| {
+                peers
+                    .borrow()
+                    .iter()
+                    .any(|bond| key_matches(&bond.peer_id, a) && key_matches(&bond.peer_id, b))
+            })
     }
 
     /// Whether the pairing on the link to `address` was refused, forgetting
     /// the refusal.
     pub(crate) fn take_refused(&self, address: Address) -> bool {
-        self.refused.borrow_mut().take(address)
+        self.refused.lock(|flags| flags.borrow_mut().take(address))
     }
 
     /// Whether the peer at `address` refused the stored keys since the last
     /// call: the link's security was updated without encryption.
     pub(crate) fn take_keys_rejected(&self, address: Address) -> bool {
-        self.keys_rejected.borrow_mut().take(address)
+        self.keys_rejected
+            .lock(|flags| flags.borrow_mut().take(address))
     }
 
     /// Hold exactly the store's bonds, all saved.
     pub(crate) fn load_bonds(&self, bonds: &Vec<BondInfo, MAX_PAIRED_DEVICES>) {
-        let mut peers = self.peers.borrow_mut();
-        peers.load(bonds.iter().copied(), |held, bond| {
-            held.peer_id.addr == bond.peer_id.addr
-        });
-        info!(
-            "Loaded {} BLE bonds into security handler",
+        let saved = self.peers.lock(|peers| {
+            let mut peers = peers.borrow_mut();
+            peers.load(bonds.iter().copied(), |held, bond| {
+                held.peer_id.addr == bond.peer_id.addr
+            });
             peers.saved_len()
-        );
+        });
+        info!("Loaded {} BLE bonds into security handler", saved);
     }
 
     pub(crate) fn bond_for_address(&self, address: Address) -> Option<BondInfo> {
-        self.peers
-            .borrow()
-            .iter()
-            .find(|p| key_matches(&p.peer_id, address))
-            .copied()
+        self.peers.lock(|peers| {
+            peers
+                .borrow()
+                .iter()
+                .find(|p| key_matches(&p.peer_id, address))
+                .copied()
+        })
     }
 
     pub(crate) fn forget(&self, address: Address) {
-        self.peers
-            .borrow_mut()
-            .forget(|bond| key_matches(&bond.peer_id, address));
+        self.peers.lock(|peers| {
+            peers
+                .borrow_mut()
+                .forget(|bond| key_matches(&bond.peer_id, address));
+        });
     }
 
-    /// Drop exactly `bond`. [`Self::forget`] drops every bond whose key matches
-    /// an address, and peers that distributed no IRK all hold the all-zero
-    /// key, which resolves any private address built from it.
+    /// Drop exactly `bond`, leaving any other entry in the table untouched.
     pub(crate) fn forget_bond(&self, bond: &BondInfo) {
-        self.peers.borrow_mut().forget(|kept| kept == bond);
+        self.peers.lock(|peers| {
+            peers.borrow_mut().forget(|kept| kept == bond);
+        });
     }
 
     /// Drop the keys of the device the store evicted, by its identity address.
     pub(crate) fn forget_identity(&self, identity: Address) {
-        self.peers
-            .borrow_mut()
-            .forget(|bond| bond.peer_id.addr == identity);
+        self.peers.lock(|peers| {
+            peers
+                .borrow_mut()
+                .forget(|bond| bond.peer_id.addr == identity);
+        });
     }
 
     /// The store saved `bond`: a later failed connection no longer discards it.
     pub(crate) fn mark_saved(&self, bond: &BondInfo) {
-        self.peers.borrow_mut().mark_saved(bond);
+        self.peers.lock(|peers| {
+            peers.borrow_mut().mark_saved(bond);
+        });
     }
 
-    /// Drop the keys of a pairing with the device at `address` that the store
-    /// never saved, because its attempt ended first. Saved keys stay.
+    /// Drop the keys and any pending refusal flag of a pairing with `address`
+    /// that the store never saved, because its attempt ended first. Saved keys
+    /// stay.
     pub(crate) fn discard_unsaved(&self, address: Address) {
-        self.peers
-            .borrow_mut()
-            .discard_unsaved(|bond| key_matches(&bond.peer_id, address));
+        self.peers.lock(|peers| {
+            peers
+                .borrow_mut()
+                .discard_unsaved(|bond| key_matches(&bond.peer_id, address));
+        });
+        self.refused.lock(|flags| {
+            flags.borrow_mut().take(address);
+        });
     }
 
     pub(crate) fn clear(&self) {
-        self.peers.borrow_mut().clear();
-        self.refused.borrow_mut().clear();
-        self.keys_rejected.borrow_mut().clear();
+        self.peers.lock(|peers| peers.borrow_mut().clear());
+        self.refused.lock(|flags| flags.borrow_mut().clear());
+        self.keys_rejected.lock(|flags| flags.borrow_mut().clear());
     }
 }
 
@@ -190,14 +206,16 @@ impl SecurityHandler for Bonder {
             warn!("Bond refused: this link was not opened for pairing");
             return;
         }
-        self.refused.borrow_mut().take(link);
+        self.refused.lock(|flags| {
+            flags.borrow_mut().take(link);
+        });
         // The peer chose its identity address. The store refuses one that is
         // not public or random static (a reload would refuse the whole store),
         // so keep no such bond: it would only displace a valid one here.
-        // `execute_action` reports the refusal when the link is persisted.
+        // `CoordinatorIo::persist` reports the refusal when the link is saved.
         if !is_identity_address(peer_id.addr) {
             warn!("Bond refused: identity address is not public or random static");
-            self.refused.borrow_mut().set(link);
+            self.refused.lock(|flags| flags.borrow_mut().set(link));
             return;
         }
         let bond = BondInfo {
@@ -210,8 +228,10 @@ impl SecurityHandler for Bonder {
         // this peer's keys and must not overwrite another keyboard's bond. A
         // new peer is held unsaved, beside every saved device's keys, until
         // the store saves it.
-        let inserted = self.peers.borrow_mut().insert(bond, |held| {
-            held.peer_id.addr == peer_id.addr || key_matches(&held.peer_id, link)
+        let inserted = self.peers.lock(|peers| {
+            peers.borrow_mut().insert(bond, |held| {
+                held.peer_id.addr == peer_id.addr || key_matches(&held.peer_id, link)
+            })
         });
         if inserted == Inserted::AddedAfterDroppingUnsaved {
             warn!("Bond table full - dropped the oldest unsaved pairing");
@@ -219,15 +239,19 @@ impl SecurityHandler for Bonder {
     }
 
     fn get_key(&self, conn: &Connection, master_id: MasterId) -> Option<EncryptionInfo> {
-        self.peers.borrow().iter().find_map(|p| {
-            (p.master_id == master_id && key_matches(&p.peer_id, conn.peer_address()))
-                .then_some(p.key)
+        self.peers.lock(|peers| {
+            peers.borrow().iter().find_map(|p| {
+                (p.master_id == master_id && key_matches(&p.peer_id, conn.peer_address()))
+                    .then_some(p.key)
+            })
         })
     }
 
     fn get_peripheral_key(&self, conn: &Connection) -> Option<(MasterId, EncryptionInfo)> {
-        self.peers.borrow().iter().find_map(|p| {
-            key_matches(&p.peer_id, conn.peer_address()).then_some((p.master_id, p.key))
+        self.peers.lock(|peers| {
+            peers.borrow().iter().find_map(|p| {
+                key_matches(&p.peer_id, conn.peer_address()).then_some((p.master_id, p.key))
+            })
         })
     }
 
@@ -238,7 +262,8 @@ impl SecurityHandler for Bonder {
         // keys sent: it has none for this bridge any more.
         if !encrypts(mode) {
             warn!("peer refused the stored keys");
-            self.keys_rejected.borrow_mut().set(conn.peer_address());
+            self.keys_rejected
+                .lock(|flags| flags.borrow_mut().set(conn.peer_address()));
         }
     }
 
@@ -280,32 +305,10 @@ impl SecurityHandler for Bonder {
 
 /// The single BLE bonder/security handler, shared by every connection slot.
 ///
-/// `Bonder` holds a `RefCell` so it is `!Sync` and can't live in a `static`
-/// directly (nor in `LazyLock`, which requires `Sync`). `StaticCell` only
-/// requires `Send`, so it backs the storage; the first caller initialises it and
-/// caches the `&'static` in an `AtomicPtr` so later calls don't re-`init` (which
-/// would panic). On the single-threaded cooperative executor the init can't
-/// race, so the spin fallback is just defensive.
+/// Every caller runs on the thread-mode Embassy executor (the SoftDevice event
+/// task, the coordinator task, and the slot workers), which
+/// [`ThreadModeRawMutex`] enforces without `unsafe`.
 pub(crate) fn bonder() -> &'static Bonder {
-    use core::sync::atomic::{AtomicPtr, Ordering};
-
-    static BONDER: StaticCell<Bonder> = StaticCell::new();
-    static BONDER_REF: AtomicPtr<Bonder> = AtomicPtr::new(core::ptr::null_mut());
-
-    let ptr = BONDER_REF.load(Ordering::Acquire);
-    if !ptr.is_null() {
-        // SAFETY: pointer came from StaticCell::try_init; the Bonder is 'static.
-        unsafe { &*ptr }
-    } else if let Some(b) = BONDER.try_init(Bonder::new()) {
-        BONDER_REF.store(b as *mut Bonder, Ordering::Release);
-        b
-    } else {
-        loop {
-            let ptr = BONDER_REF.load(Ordering::Acquire);
-            if !ptr.is_null() {
-                // SAFETY: as above.
-                break unsafe { &*ptr };
-            }
-        }
-    }
+    static BONDER: Bonder = Bonder::new();
+    &BONDER
 }

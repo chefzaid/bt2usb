@@ -3,6 +3,7 @@
 //! [`status_led_logic`](super::status_led_logic).
 
 use super::status_led_logic::{lit, next_change_ms, LedPattern};
+use core::sync::atomic::{AtomicU8, Ordering};
 use embassy_futures::select::{select, Either};
 use embassy_nrf::gpio::{AnyPin, Level, Output, OutputDrive};
 use embassy_nrf::Peri;
@@ -12,9 +13,24 @@ use embassy_time::{Instant, Timer};
 
 static PATTERN: Signal<CriticalSectionRawMutex, LedPattern> = Signal::new();
 
-/// Hand the LED task the pattern to show. Cheap; the task ignores a repeat.
+const fn encode(pattern: LedPattern) -> u8 {
+    match pattern {
+        LedPattern::Off => 0,
+        LedPattern::Heartbeat => 1,
+        LedPattern::On => 2,
+    }
+}
+
+/// Last published pattern, starting with the task's initial `Heartbeat`.
+static PUBLISHED: AtomicU8 = AtomicU8::new(encode(LedPattern::Heartbeat));
+
+/// Hand the LED task the pattern to show. Cheap; repeats are ignored without
+/// waking the task.
 pub fn publish(pattern: LedPattern) {
-    PATTERN.signal(pattern);
+    let encoded = encode(pattern);
+    if PUBLISHED.swap(encoded, Ordering::Relaxed) != encoded {
+        PATTERN.signal(pattern);
+    }
 }
 
 /// The LED task: the sole owner of the LED pin. It starts with the heartbeat,

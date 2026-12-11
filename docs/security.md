@@ -572,17 +572,15 @@ pinning is recorded in
 
 ## Unsafe Code
 
-Application `unsafe` is limited to eleven blocks, the HardFault handler that
-cortex-m-rt requires to be an `unsafe fn`, and one `global_asm!` exception
-handler, each reviewed in
+Application `unsafe` is limited to twelve blocks across four files, the
+HardFault handler that cortex-m-rt requires to be an `unsafe fn`, and one
+`global_asm!` exception handler, each reviewed in
 [code quality](code-quality.md#unsafe-code-policy): building the
 advertisement slice from SoftDevice-provided pointer and length
 ([scanner.rs](../src/ble/scanner.rs), [selftest.rs](../src/selftest.rs)),
-dereferencing the `StaticCell`-backed `Bonder` pointer
-([bonder.rs](../src/ble/bonder.rs)), SoftDevice power SVCs
-([sd_setup.rs](../src/sd_setup.rs)), and, in [stack.rs](../src/stack.rs), the
-volatile stack-paint read, the MPU and fault-status register accesses of the
-stack guard, and its two fault handlers. The vendored SoftDevice crate wraps
+SoftDevice clock and power SVCs ([sd_setup.rs](../src/sd_setup.rs)), and, in
+[stack.rs](../src/stack.rs), the volatile stack-paint read, the MPU and
+fault-status register accesses of the stack guard, and its two fault handlers. The vendored SoftDevice crate wraps
 the SoftDevice C API with `unsafe` FFI. No separate audit record exists; rules
 for adding or reviewing `unsafe` are in the same
 [code quality](code-quality.md#unsafe-code-policy) section.

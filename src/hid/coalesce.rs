@@ -21,7 +21,7 @@
 //!   state (e.g. a very fast tap), never the resting state, so a key can never
 //!   be left stuck.
 //! - **Mouse** movement is *relative*, so deltas are accumulated (saturating
-//!   at ±127 per axis, the report's range) and the latest button state wins —
+//!   at `-128..=127` per axis, the `i8` range) and the latest button state wins —
 //!   coalescing keeps the travel instead of discarding motion, but a click
 //!   whose press and release merge is lost.
 //!
@@ -82,7 +82,7 @@ impl ReportCoalescer {
     /// round-robin so no endpoint is starved. Returns `None` when empty.
     pub fn pop(&mut self) -> Option<HidReport> {
         for _ in 0..ENDPOINTS {
-            let slot = self.next % ENDPOINTS;
+            let slot = self.next;
             self.next = (self.next + 1) % ENDPOINTS;
             let taken = match slot {
                 0 => self.keyboard.take().map(HidReport::Keyboard),

@@ -28,8 +28,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Receiver, Sender};
 use embassy_time::{Duration, Timer};
 use nrf_softdevice::ble::{central, Address, Connection, EncryptError};
-use nrf_softdevice::raw;
-use nrf_softdevice::Softdevice;
+use nrf_softdevice::{raw, RawError, Softdevice};
 
 /// How one attempt ended, over the SoftDevice address
 /// ([`slot_loop::SlotOutcome`]).
@@ -64,10 +63,12 @@ fn take_over(
 }
 
 /// Await the GAP disconnect event before publishing quiescence. Merely queuing
-/// sd_ble_gap_disconnect does not stop in-flight security callbacks.
+/// `sd_ble_gap_disconnect` does not stop in-flight security callbacks, and a
+/// busy link can transiently return `NRF_ERROR_BUSY`, so re-issue the request
+/// until the handle clears.
 async fn close_connection(conn: &Connection) {
-    let _ = conn.disconnect();
     while conn.handle().is_some() {
+        let _ = conn.disconnect();
         Timer::after(Duration::from_millis(10)).await;
     }
 }
@@ -97,18 +98,26 @@ async fn secure_and_discover(
     slot: usize,
 ) -> Result<(hid_client::HidServiceClient, Option<HidDescriptor>), BleErrorTag> {
     let peer = conn.peer_address();
-    // A refusal noted on an earlier link from this address is not this one's.
-    bonder().take_keys_rejected(peer);
-    let securing = match conn.encrypt() {
-        Ok(()) if wait_for_secure_link(conn).await => Securing::Encrypted,
-        Ok(()) => Securing::KeysNotAccepted {
-            refused: bonder().take_keys_rejected(peer),
-        },
-        Err(EncryptError::PeerKeysNotFound) if allow_pairing => {
-            Securing::Paired(conn.request_pairing().is_ok() && wait_for_secure_link(conn).await)
+    let securing = if encrypts(conn.security_mode()) {
+        // The peer already initiated encryption (via a Security Request that
+        // completed during MTU exchange) before we called `conn.encrypt()`.
+        Securing::Encrypted
+    } else if bonder().take_keys_rejected(peer) {
+        Securing::KeysNotAccepted { refused: true }
+    } else {
+        match conn.encrypt() {
+            Ok(()) | Err(EncryptError::Raw(RawError::Busy)) if wait_for_secure_link(conn).await => {
+                Securing::Encrypted
+            }
+            Ok(()) | Err(EncryptError::Raw(RawError::Busy)) => Securing::KeysNotAccepted {
+                refused: bonder().take_keys_rejected(peer),
+            },
+            Err(EncryptError::PeerKeysNotFound) if allow_pairing => {
+                Securing::Paired(conn.request_pairing().is_ok() && wait_for_secure_link(conn).await)
+            }
+            Err(EncryptError::PeerKeysNotFound) => Securing::NoKeys,
+            Err(_) => Securing::Failed,
         }
-        Err(EncryptError::PeerKeysNotFound) => Securing::NoKeys,
-        Err(_) => Securing::Failed,
     };
     if let Some(tag) = securing_error(securing) {
         warn!("slot {} failed to secure BLE link: {}", slot, tag);
@@ -160,8 +169,25 @@ pub(crate) async fn connect_and_run_secure(
     // connection is created, so keep ownership of its future until it returns.
     let conn = {
         // One GAP procedure at a time: the other slot or the scanner may be
-        // mid-procedure, and a concurrent connect would fail immediately.
-        let _gap = crate::ble::GAP_PROCEDURE.lock().await;
+        // mid-procedure, and a concurrent connect would fail immediately. Stay
+        // responsive to cancel/forget/takeover while waiting for the lock.
+        let _gap = match select(cmd_rx.receive(), crate::ble::GAP_PROCEDURE.lock()).await {
+            Either::First(next_cmd) => {
+                return match take_over(next_cmd, device) {
+                    Ok((next, next_attempt)) => {
+                        *attempt = next_attempt;
+                        SlotOutcome::TakenOver(next)
+                    }
+                    Err(next_cmd) => SlotOutcome::Superseded(next_cmd),
+                };
+            }
+            Either::Second(guard) => guard,
+        };
+        // Clear any flags left over from an earlier attempt to this address
+        // before opening the link, so security callbacks that run during the
+        // MTU exchange inside `connect_with_security` are not erased.
+        bonder().take_keys_rejected(device.address);
+        bonder().take_refused(device.address);
         match central::connect_with_security(sd, &conn_cfg, bonder()).await {
             Ok(conn) => conn,
             Err(_) => return SlotOutcome::Failed(BleErrorTag::ConnectFailed),
@@ -208,7 +234,7 @@ pub(crate) async fn connect_and_run_secure(
             // up, that is a connection failure, which a background reconnect
             // retries.
             let reported = tag.for_failed_setup(conn.handle().is_some());
-            if reported != tag {
+            if reported != tag && tag != BleErrorTag::PairingFailed {
                 info!("slot {} link dropped during HID discovery", slot);
             }
             close_connection(&conn).await;
@@ -225,12 +251,13 @@ pub(crate) async fn connect_and_run_secure(
 
     // The device is connected: other slots' reconnect scans must stop
     // claiming its advertisements.
+    let connected_device = takeover.as_ref().unwrap_or(device);
     scanner::clear_reconnect(slot);
     slot_event_tx
         .send(SlotEvent::Connected {
             slot,
             attempt: *attempt,
-            device: device.clone(),
+            device: connected_device.clone(),
         })
         .await;
 
@@ -248,13 +275,13 @@ pub(crate) async fn connect_and_run_secure(
         loop {
             match select(cmd_rx.receive(), run.as_mut()).await {
                 Either::First(next_cmd) => match take_over(next_cmd, device) {
-                    Ok((_, next_attempt)) => {
+                    Ok((next, next_attempt)) => {
                         *attempt = next_attempt;
                         slot_event_tx
                             .send(SlotEvent::Connected {
                                 slot,
                                 attempt: next_attempt,
-                                device: device.clone(),
+                                device: next,
                             })
                             .await;
                     }

@@ -39,7 +39,7 @@ Clippy warning into an error.
 
 | Gate | Command | Local | CI job | Failure effect |
 | --- | --- | --- | --- | --- |
-| Formatting | `cargo fmt --package bt2usb -- --check` | `mask ci`, `mask fmt-check` (`cargo fmt -- --check`, the same files) | Host tests, Linux and Windows | Fails the job |
+| Formatting | `cargo fmt --package bt2usb -- --check` | `mask ci`, `mask fmt-check` | Host tests, Linux and Windows | Fails the job |
 | Host Clippy | `cargo clippy --locked --lib --tests -- -D warnings` | `mask ci` | Host tests, Linux and Windows | Fails on any warning |
 | Embedded Clippy | `cargo clippy --locked --features embedded --target thumbv7em-none-eabihf -- -D warnings` | `mask ci`, `mask clippy` | Embedded build & clippy | Fails on any warning |
 | Embedded Clippy, sensitive-logging opt-in | The same command with `--features embedded,log-sensitive-data` | `mask ci`, `mask clippy` | Embedded build & clippy | Fails on any warning; keeps the vendored opt-in branches compiling ([dependency logs](security.md#dependency-logs)) |
@@ -59,7 +59,7 @@ Clippy warning into an error.
 | Script linter tests | `python -m unittest discover -s scripts -p "lint_scripts_test.py" -v` | `mask lint-scripts` | Host tests, Linux only | Fails the Linux job; 7 tests (`grep -c 'def test' scripts/lint_scripts_test.py`) |
 | File length | `find src tests build.rs scripts \( -name '*.rs' -o -name '*.py' \) -exec wc -l {} +`, failing above 500 lines ([File Length](#file-length)) | Run the same command | Host tests, Linux only | Fails the Linux job and lists each file over the limit |
 | Documentation checks | `python scripts/check_docs.py` ([Markdown Checks](#markdown-checks)) | `mask ci`, `mask docs-check` | Host tests, Linux only | Fails the Linux job and lists each finding as file, line, and the value or name the repository has instead |
-| Documentation checker tests | `python -m unittest discover -s scripts -p "check_docs_test.py" -v` | `mask docs-check` | Host tests, Linux only | Fails the Linux job; 28 tests (`grep -c 'def test' scripts/check_docs_test.py`) |
+| Documentation checker tests | `python -m unittest discover -s scripts -p "check_docs*_test.py" -v` | `mask docs-check` | Host tests, Linux only | Fails the Linux job; 29 tests (`grep -c 'def test' scripts/check_docs*_test.py`) |
 | Module comments | `find src tests build.rs -name '*.rs' -exec grep -L '^//!' {} +`, failing when it lists a file ([Documentation Comments](#documentation-comments)) | Run the same command | Host tests, Linux only | Fails the Linux job and lists each file without a `//!` line |
 | Parser fuzzing | `cargo test --locked --lib fuzz_ -- --nocapture` with `BT2USB_FUZZ_CASES=20000000` and the run ID as `BT2USB_FUZZ_SEED` ([parser fuzzing](testing.md#parser-fuzzing)) | `mask fuzz` (a million cases) | Parser fuzzing, weekly schedule and manual dispatch only | Fails the job and prints the target, input, and settings that reproduce it; ordinary host test runs check 5,000 cases per target |
 | Release helper tests | `python -m unittest discover -s scripts -p "release*_test.py" -v` | None | Host tests, Linux and Windows | Fails the job; 30 tests (`grep -c 'def test' scripts/release*_test.py`: 21 for the helper, 5 for the SBOM builder, 4 for the image module) |
@@ -347,12 +347,10 @@ scripts are executable.
 
 ### Inventory
 
-The application has twelve `unsafe` blocks and one `unsafe fn` in five files,
-and one `global_asm!` block. The `unsafe` lines were counted with
-`grep -rnw unsafe src build.rs tests`, which matches fifteen lines: these
-thirteen, the comment in `lib.rs` that states the rule, and the doc comment
-above `HardFault` in `stack.rs` that says why it is an `unsafe fn`;
-`build.rs`, `tests/`, and the Python and shell scripts contain no `unsafe`.
+The application has twelve `unsafe` blocks and one `unsafe fn` in four files,
+and one `global_asm!` block (`bonder.rs` no longer uses `unsafe`: it wraps its
+cells in `BlockingMutex<ThreadModeRawMutex, _>`). `build.rs`, `tests/`, and the
+Python and shell scripts contain no `unsafe`.
 There are no `unsafe impl`, `transmute`, `MaybeUninit`, or `#[no_mangle]` in
 `src/` (`grep -rnw` for each returns nothing). `grep -rn 'static mut' src`
 matches only the `&'static mut` return types of `keyboard_handler` and
@@ -375,48 +373,34 @@ as the vector table's MemManage entry.
 | 5 | [stack.rs](../src/stack.rs) `select_region` | Write a region number to `MPU_RNR` | Let `guard_is_on` read each region in turn (regions 1 and up must be off) and then region 0 | Only `stack.rs` uses the MPU; the region number changes which region the other registers show, not any protection, and every use ends with region 0 selected, as `enable_guard` leaves it | Yes | Same as 4 |
 | 6 | [stack.rs](../src/stack.rs) `HardFault` | `unsafe fn` | The HardFault handler | cortex-m-rt's `#[exception]` requires the HardFault handler to be an `unsafe fn` and exports it as `_HardFault`, which its trampoline calls with the frame's address; nothing in `src/` calls it, and only the exception and row 13 enter it | Doc comment (no `# Safety` section: no caller) | Bridge, self-test, simulation |
 | 7 | [stack.rs](../src/stack.rs) `HardFault` | `&*SCB::PTR`, then reads of `SCB_CFSR` and `SCB_MMFAR` | Tell an overflow from another fault (`StackGuard::is_overflow`: a frame at or below the guard's top, or a data access the MPU refused inside the guard) and whether the fault's frame was stored (`MSTKERR` and `STKERR` clear) before reporting its PC | The SCB's register block is always mapped on a Cortex-M core; the reads have no side effect | Yes | Bridge, self-test, simulation |
-| 8 | [scanner.rs](../src/ble/scanner.rs) `scan` closure | `core::slice::from_raw_parts(params.data.p_data, params.data.len as usize)` | View advertisement bytes from a SoftDevice scan report | `p_data` and `len` describe the report inside the scan buffer, and the slice does not outlive the callback | Yes | Bridge |
-| 9 | [bonder.rs](../src/ble/bonder.rs) `bonder`, first branch | `&*ptr` | Return the shared `&'static Bonder` | The pointer came from `StaticCell::try_init`, so it is non-null, aligned, initialized, and lives forever; after initialization the `Bonder` is only reached through shared references | Yes | Bridge |
-| 10 | [bonder.rs](../src/ble/bonder.rs) `bonder`, spin fallback | `&*ptr` | Same as 9, after waiting for another caller's initialization | Same as 9 | Yes ("as above") | Bridge |
-| 11 | [sd_setup.rs](../src/sd_setup.rs) `enable_usb_power_events` | `sd_power_usbdetected_enable`, `sd_power_usbremoved_enable`, `sd_power_usbpwrrdy_enable`, `sd_power_usbregstatus_get` | Turn on the SoftDevice's USB power events and read the USB regulator state | The SoftDevice is enabled before the call (the function's doc comment says it must run after `Softdevice::enable`); `status` is a valid local the SVC writes | Yes | Bridge, self-test |
-| 12 | [selftest.rs](../src/selftest.rs) `check_ble_scan` closure | `core::slice::from_raw_parts(params.data.p_data, params.data.len as usize)` | Same as 8, in the self-test's scan stage | Same as 8 | Yes | Self-test |
-| 13 | [stack.rs](../src/stack.rs) `global_asm!` | The `MemoryManagement` exception handler in Thumb assembly: store 0 to `MPU_CTRL`, `dsb`, `isb`, `mov r0, sp`, `b _HardFault` | Reach the HardFault handler from a MemManage exception, which nothing enables but Renode 1.16.1 raises anyway, without touching the stack | It pushes nothing, because the stack pointer is in the guard and the MPU is still on when it starts; it writes only `MPU_CTRL`; it enters `_HardFault`, the entry point cortex-m-rt exports for row 6, in handler mode, where the stack pointer is the main stack the frame was pushed to | Comment above the block | Bridge, self-test, simulation |
-| 14 | [sd_setup.rs](../src/sd_setup.rs) `request_hfxo` | `sd_clock_hfclk_request`, `sd_clock_hfclk_is_running` | Ask the SoftDevice to keep the high-frequency crystal running for USB, and wait until it runs | The SoftDevice is enabled before the call, as for 11; `running` is a valid local the SVC writes | Yes | Bridge, self-test |
+| 8 | [scanner.rs](../src/ble/scanner.rs) `scan` closure | `core::slice::from_raw_parts(params.data.p_data, params.data.len as usize)` | View advertisement bytes from a SoftDevice scan report (after a null check on `p_data`) | Non-null `p_data` and `len` describe the report inside the scan buffer, and the slice does not outlive the callback | Yes | Bridge |
+| 9 | [sd_setup.rs](../src/sd_setup.rs) `request_hfxo`, first block | `sd_clock_hfclk_request` | Ask the SoftDevice to keep the high-frequency crystal running for USB | The SoftDevice is enabled before the call | Yes | Bridge, self-test |
+| 10 | [sd_setup.rs](../src/sd_setup.rs) `request_hfxo`, second block | `sd_clock_hfclk_is_running` | Poll until the high-frequency crystal is running | The SoftDevice is enabled before the call; `running` is a valid local the SVC writes | Yes | Bridge, self-test |
+| 11 | [sd_setup.rs](../src/sd_setup.rs) `enable_usb_power_events`, first block | `sd_power_usbdetected_enable`, `sd_power_usbremoved_enable`, `sd_power_usbpwrrdy_enable` | Turn on the SoftDevice's USB power events | The SoftDevice is enabled before the call | Yes | Bridge, self-test |
+| 12 | [sd_setup.rs](../src/sd_setup.rs) `enable_usb_power_events`, second block | `sd_power_usbregstatus_get` | Read the current USB regulator status | The SoftDevice is enabled before the call; `status` is a valid local the SVC writes | Yes | Bridge, self-test |
+| 13 | [selftest.rs](../src/selftest.rs) `check_ble_scan` closure | `core::slice::from_raw_parts(params.data.p_data, params.data.len as usize)` | Same as 8, in the self-test's scan stage | Same as 8 | Yes | Self-test |
+| 14 | [stack.rs](../src/stack.rs) `global_asm!` | The `MemoryManagement` exception handler in Thumb assembly: store 0 to `MPU_CTRL`, `dsb`, `isb`, `mov r0, sp`, `b _HardFault` | Reach the HardFault handler from a MemManage exception, which nothing enables but Renode 1.16.1 raises anyway, without touching the stack | It pushes nothing, because the stack pointer is in the guard and the MPU is still on when it starts; it writes only `MPU_CTRL`; it enters `_HardFault`, the entry point cortex-m-rt exports for row 6, in handler mode, where the stack pointer is the main stack the frame was pushed to | Comment above the block | Bridge, self-test, simulation |
 
 The host library contains none of these blocks: `stack.rs`, `sd_setup.rs`,
-`scanner.rs`, and `bonder.rs` are not compiled into it, and neither is
-`selftest.rs`; its `stack_logic.rs` computes the register values and
-classifies faults without touching a register. The simulation binary
-contains only the `stack.rs` blocks: `src/ble/mod.rs` compiles `scanner` and
-`bonder` only with the `embedded` feature, and `sim.rs` does not declare
-`sd_setup`. Of those, it never calls rows 1, 4, and 5: it has no painted
-stack for `high_water` and no self-test stage for `guard_is_on`.
+`scanner.rs`, and `selftest.rs` are not compiled into it; its `stack_logic.rs`
+computes the register values and classifies faults without touching a register.
+The simulation binary contains only the `stack.rs` blocks (excluding row 1,
+which is `#[cfg(not(feature = "sim"))]`): `src/ble/mod.rs` compiles `scanner`
+only with the `embedded` feature, and `sim.rs` does not declare `sd_setup`.
 
 ### Notes On Each Block
 
-- **Blocks 8 and 12.** The vendored `central::scan` gives the SoftDevice one
+- **Blocks 8 and 13.** The vendored `central::scan` gives the SoftDevice one
   static 256-byte buffer, calls the closure with the report, and restarts the
   scan with the same buffer when the closure returns `None`
   ([central.rs](../vendor/nrf-softdevice/src/ble/central.rs)). The bytes are
   valid only during the call. `from_raw_parts` returns a slice with an
   unbounded lifetime, so the compiler would not stop a closure from keeping it;
   a reviewer must check that the closure copies what it needs. Both closures
-  pass the slice to functions that parse it and return owned values.
-  `from_raw_parts` also requires a non-null pointer even when `len` is 0; the
-  code relies on the SoftDevice always pointing `p_data` into the buffer that
-  `central::scan` supplied. Both comments state the pointer and length
-  guarantee; block 8's also says the bytes are copied before the callback
-  returns.
-- **Blocks 9 and 10.** `Bonder` holds a `RefCell`, so it is `!Sync` and cannot
-  be a plain `static`. The function's doc comment explains why a
-  `StaticCell` plus an `AtomicPtr` cache is used and why the spin fallback
-  cannot be reached on the single-threaded cooperative executor. Sharing a
-  `!Sync` value as `&'static` is sound only while every access happens on that
-  one executor in thread mode; a change that touches the `Bonder` from an
-  interrupt handler would break the invariant.
-- **Blocks 11 and 14.** Each block wraps the whole function body, including
-  the comparisons, the logs, and the early returns (and in 14 the poll loop),
-  rather than only the SVC calls. Narrow them if the functions change.
+  guard against a null `p_data` pointer and pass the slice to `merge_advertisement`,
+  which copies owned values.
+- **Blocks 9 to 12.** Each block wraps only the SoftDevice SVC call itself, not
+  the surrounding control flow or logging.
 - **Block 1.** `_stack_end` and `_stack_start` are declared in an
   `extern "C"` block; taking their addresses with `core::ptr::addr_of!` needs
   no `unsafe` on the pinned toolchain, and their values are never read.
@@ -563,13 +547,12 @@ panic path:
   never-type result of its `join4`, and `handle_slot_event` returns on
   `SlotEvent::Quiesced` inside its own match.
 
-Two sites keep the construct under `#[expect(lint, reason = "…")]`. Each
-bound is a constant or a type, so a rewrite would only add a fallback that no
-input can reach:
+One site keeps the construct under `#[expect(lint, reason = "…")]` (the
+earlier `InputAggregator::keyboard` `indexing_slicing` site was removed by
+deduplicating directly into the 6-key output array):
 
 | Site | Lint | Bound stated in the reason |
 | --- | --- | --- |
-| `InputAggregator::keyboard` in [aggregate.rs](../src/hid/aggregate.rs) | `indexing_slicing` | `keys` is `[bool; 256]` and is indexed only by a `u8` keycode |
 | The serial-number `write!` in `hid_device::init` ([hid_device.rs](../src/usb/hid_device.rs)) | `expect_used` | Two `{:08X}` words are exactly the 16 characters `serial` holds |
 
 Rules for a new site:
@@ -605,7 +588,7 @@ Each entry has one of three classes:
 | Construct | Where | Class | Why it does not fire |
 | --- | --- | --- | --- |
 | `unwrap!` on task spawns | 9 in `main.rs`, 2 in `selftest.rs`, 4 in `sim.rs` | Boot only | Each task's pool fits its spawns: one per task, `pool_size = MAX_CONNECTIONS` for `ble_slot_task` (spawned once per slot), and `pool_size = 3` for the simulation's `button_task`. Every task returns `!`, so no pool slot is freed and no task is spawned twice |
-| `StaticCell::init` and `init_with` | 10 in `hid_device::init`; `keyboard_handler` and `mouse_handler` in `host_requests.rs`; `TX_BUF` in `display::new_twim` | Boot only | `hid_device::init` runs once in the bridge and once in the self-test, and it is the only caller of the two handlers; `new_twim` runs once in each binary. `bonder()` uses `try_init` and caches the result, so it cannot panic |
+| `StaticCell::init` and `init_with` | 10 in `hid_device::init`; `keyboard_handler` and `mouse_handler` in `host_requests.rs`; `TX_BUF` in `display::new_twim` | Boot only | `hid_device::init` runs once in the bridge and once in the self-test, and it is the only caller of the two handlers; `new_twim` runs once in each binary |
 | One-time peripheral setup | `embassy_nrf::init` (all three binaries), `Softdevice::enable` (bridge and self-test), `Flash::take` (`ble_task` and the self-test's `check_flash`), `Uarte::new` (simulation), `Twim::new` (`new_twim`) | Boot only | Each runs once per boot with a constant configuration. `Softdevice::enable` panics when `memory_sd.x` reserves too little RAM, which the self-test's first stage checks |
 | embassy-usb builder checks | `hid_device::init` | Boot only | `max_power` is 100 mA (limit 500), endpoint 0 takes 64-byte packets, four handlers fill the four that `MAX_HANDLER_COUNT` allows (a comment at `builder.handler` says so), three interfaces use three of four, the configuration descriptor uses about 108 of its 256 bytes, and three of seven IN endpoints are taken |
 | Compile-time assertions | `LINKS` and the event-size check in `sd_setup.rs`; the record-size check in `storage/devices.rs`; `MapConfig::new` in `const` blocks in `storage.rs` and `selftest.rs` | Compile time | A violation is a build error. `MapConfig::new` is a `const fn` that panics on a misaligned or empty flash range |

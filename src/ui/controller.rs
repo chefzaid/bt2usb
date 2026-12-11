@@ -112,36 +112,30 @@ impl<A: Clone> UiController<A> {
             return None;
         }
         let action = self.state.button(button)?;
-        let id = if action.is_management() {
-            self.management
-                .begin(action, now_ms + UI_MANAGEMENT_TIMEOUT_SECS * 1000)
-        } else {
-            None
-        };
-        let command = match action {
+        let deadline = now_ms.saturating_add(UI_MANAGEMENT_TIMEOUT_SECS * 1000);
+        match action {
             UiCommand::StartScan => Some(Command::StartScan),
             UiCommand::Connect(index) => Some(Command::Connect(index)),
             UiCommand::Disconnect => Some(Command::Disconnect),
-            UiCommand::ListPaired => id.map(|id| Command::ListPaired { id }),
+            UiCommand::ListPaired => self
+                .management
+                .begin(action, deadline)
+                .map(|id| Command::ListPaired { id }),
             UiCommand::Forget(index) => {
-                self.paired
-                    .get(index)
-                    .zip(id)
-                    .map(|(address, id)| Command::Forget {
-                        id,
-                        address: address.clone(),
-                    })
+                let Some(address) = self.paired.get(index).cloned() else {
+                    self.state.error("Device changed; retry");
+                    return None;
+                };
+                self.management
+                    .begin(action, deadline)
+                    .map(|id| Command::Forget { id, address })
             }
-            UiCommand::FactoryReset => id.map(|id| Command::FactoryReset { id }),
-            UiCommand::Dismiss => return None,
-        };
-        if command.is_none() {
-            if let Some(id) = id {
-                self.management.complete(id);
-            }
-            self.state.error("Device changed; retry");
+            UiCommand::FactoryReset => self
+                .management
+                .begin(action, deadline)
+                .map(|id| Command::FactoryReset { id }),
+            UiCommand::Dismiss => None,
         }
-        command
     }
 
     /// The command could not be queued for the coordinator. Never waiting on

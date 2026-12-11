@@ -5,8 +5,8 @@
 //! bridge needs two of them: whether the 16-bit HID service UUID (0x1812) is
 //! listed, and the complete or shortened local name. A structure whose length
 //! is zero or runs past the buffer ends the walk, so malformed data cannot
-//! index out of bounds. The module is pure; the coordinator's scan reducer
-//! uses it in the firmware, the Renode build, and the host tests.
+//! index out of bounds. The module is pure; [`scan_list`](super::scan_list)
+//! uses it in the firmware, the self-test, the Renode build, and the host tests.
 
 use heapless::String;
 

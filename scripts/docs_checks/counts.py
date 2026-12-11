@@ -24,7 +24,12 @@ TARGET = re.compile(r"(?P<count>\d+) in\s+`(?P<path>tests/[\w.-]+\.rs)`")
 
 
 def count_tests(path: Path) -> int:
-    return sum("#[test]" in line for line in path.read_text(encoding="utf-8").splitlines())
+    total = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        code = line.split("//", 1)[0]
+        if "#[test]" in code:
+            total += 1
+    return total
 
 
 def check(root: Path, docs: dict[str, Document]) -> list[Finding]:
@@ -66,7 +71,10 @@ def check(root: Path, docs: dict[str, Document]) -> list[Finding]:
         ):
             if said != real:
                 report(line, f"{what} {real} #[test] functions, not {said}")
-        for target in TARGET.finditer(doc.text, total.end(), total.end() + 400):
+        para_end = doc.text.find("\n\n", total.end())
+        if para_end == -1:
+            para_end = len(doc.text)
+        for target in TARGET.finditer(doc.text, total.end(), para_end):
             path, said = target.group("path"), int(target.group("count"))
             if counts.get(path, 0) != said:
                 report(

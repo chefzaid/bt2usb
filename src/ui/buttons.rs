@@ -1,12 +1,12 @@
 //! GPIO button input with async debouncing.
 //!
 //! Three physical buttons (active-low with internal pull-up):
-//!   - UP     - navigate up in device list
-//!   - DOWN   - navigate down in device list
-//!   - SELECT - context-dependent: scan / connect / disconnect
+//!   - UP     - open Saved devices / navigate up
+//!   - DOWN   - navigate down / disconnect from Connected / dismiss Error
+//!   - SELECT - start scan / connect / confirm / dismiss notices
 //!
-//! Each button is handled by an async task that waits for a GPIO edge,
-//! debounces it, and sends a `ButtonEvent` to the UI channel.
+//! Each button runs [`task`], which waits for a GPIO edge, debounces it, and
+//! pushes a [`ButtonEvent`] into the shared channel read by [`receive`].
 
 use crate::config::BUTTON_DEBOUNCE_MS;
 use crate::ui::ButtonEvent;
@@ -14,18 +14,23 @@ use defmt::info;
 use embassy_nrf::gpio::{AnyPin, Input, Pull};
 use embassy_nrf::Peri;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Sender;
+use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Timer};
 
-/// Run a single button polling loop.
+/// Button press events -> UI loop.
+static CHANNEL: Channel<CriticalSectionRawMutex, ButtonEvent, 4> = Channel::new();
+
+/// Wait for the next debounced button press from any button task.
+pub async fn receive() -> ButtonEvent {
+    CHANNEL.receive().await
+}
+
+/// Per-button debounced GPIO watcher (UP, DOWN, SELECT).
 ///
 /// Waits for the pin to go low (pressed), debounces, sends the event,
 /// then waits for release before repeating.
-pub async fn button_task(
-    pin: Peri<'static, AnyPin>,
-    event: ButtonEvent,
-    tx: &Sender<'static, CriticalSectionRawMutex, ButtonEvent, 4>,
-) -> ! {
+#[embassy_executor::task(pool_size = 3)]
+pub async fn task(pin: Peri<'static, AnyPin>, event: ButtonEvent) -> ! {
     let mut btn = Input::new(pin, Pull::Up);
 
     loop {
@@ -38,7 +43,7 @@ pub async fn button_task(
 
         if btn.is_low() {
             info!("Button: {}", event);
-            tx.send(event).await;
+            CHANNEL.send(event).await;
 
             // Require a stable released level before re-arming. A release
             // during channel backpressure must not require another edge.

@@ -19,7 +19,7 @@ fn unsaved_pairing<A: Clone>(manager: &ConnManager<A>, slot: usize) -> Option<A>
     manager
         .slots
         .get(slot)
-        .filter(|entry| !entry.connected)
+        .filter(|entry| entry.state != SlotState::Connected)
         .and_then(|entry| entry.address.clone())
 }
 
@@ -77,7 +77,7 @@ pub fn on_slot_link_lost<A: Clone + PartialEq>(
     if !manager.is_current(slot, attempt) {
         return actions;
     }
-    manager.set_slot(slot, device, attempt, false, true);
+    manager.set_slot(slot, device, attempt, SlotState::Retrying);
     let _ = actions.push(Action::Emit(link_state(manager)));
     actions
 }
@@ -101,11 +101,7 @@ pub fn on_slot_error<A: Clone + PartialEq>(
         let _ = actions.push(Action::DiscardUnsavedBond(address));
     }
     match manager.slots.get_mut(slot) {
-        Some(entry) if retrying => {
-            entry.connected = false;
-            entry.connecting = true;
-            entry.retrying = true;
-        }
+        Some(entry) if retrying => entry.state = SlotState::Retrying,
         _ => manager.disconnect_slot(slot),
     }
     let _ = actions.push(Action::Emit(UiEvent::Error(tag)));

@@ -72,24 +72,40 @@ def write_checksums(directory: Path, names: tuple[str, ...]) -> None:
     (directory / "SHA256SUMS").write_text(checksums, encoding="utf-8", newline="\n")
 
 
+def verify_checksums(
+    directory: Path, expected: set[str] | None = None
+) -> tuple[str, dict[str, str]]:
+    """Read and verify `SHA256SUMS` in `directory`, returning `(raw_text, map)`."""
+    digest(directory / "SHA256SUMS")
+    raw = (directory / "SHA256SUMS").read_text(encoding="utf-8").rstrip("\n")
+    if not raw:
+        raise ReleaseError("checksum manifest is empty")
+    recorded: dict[str, str] = {}
+    name_pattern = r"[A-Za-z0-9_.-]+" if expected is not None else r"[A-Za-z0-9_.+-]+"
+    for line in raw.split("\n"):
+        match = re.fullmatch(rf"([0-9a-f]{{64}})  ({name_pattern})", line)
+        if (
+            match is None
+            or match[2] in recorded
+            or (expected is not None and match[2] not in expected)
+        ):
+            raise ReleaseError(f"invalid, duplicate, or unexpected checksum entry: {line!r}")
+        recorded[match[2]] = match[1]
+    if expected is not None and set(recorded) != expected:
+        raise ReleaseError("checksum manifest does not cover every build input")
+    for name, checksum in recorded.items():
+        if digest(directory / name) != checksum:
+            raise ReleaseError(f"checksum mismatch: {name}")
+    return raw, recorded
+
+
 def verify_staged(directory: Path) -> dict:
     expected = set(STAGED) | {"SHA256SUMS"}
     if directory.is_symlink() or not directory.is_dir():
         raise ReleaseError("build artifact must be a non-symlink directory")
     if {path.name for path in directory.iterdir()} != expected:
         raise ReleaseError("build artifact contains missing or unexpected files")
-    digest(directory / "SHA256SUMS")
-    recorded: dict[str, str] = {}
-    for line in (directory / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
-        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)", line)
-        if match is None or match[2] not in STAGED or match[2] in recorded:
-            raise ReleaseError("invalid, duplicate, or unexpected checksum entry")
-        recorded[match[2]] = match[1]
-    if set(recorded) != set(STAGED):
-        raise ReleaseError("checksum manifest does not cover every build input")
-    for name, checksum in recorded.items():
-        if digest(directory / name) != checksum:
-            raise ReleaseError(f"build artifact checksum mismatch: {name}")
+    verify_checksums(directory, set(STAGED))
     metadata = json.loads((directory / "BUILD-INFO.json").read_text(encoding="utf-8"))
     if not isinstance(metadata, dict):
         raise ReleaseError("build metadata must be a JSON object")
@@ -105,7 +121,7 @@ def build_release(root: Path) -> None:
     home = release_image.cargo_home()
     env = {
         **os.environ,
-        "DEFMT_LOG": os.environ.get("DEFMT_LOG", "info"),
+        "DEFMT_LOG": os.environ.get("DEFMT_LOG") or "info",
         release_image.TARGET_RUSTFLAGS: release_image.remap_flags(root, home),
     }
     features = ",".join(FEATURES)
@@ -115,7 +131,9 @@ def build_release(root: Path) -> None:
 
 def stage_build(root: Path, build_dir: Path, output: Path, objcopy: Path) -> None:
     version = package_version(root / "Cargo.toml")
-    if command(["git", "status", "--porcelain", "--untracked-files=no"], root):
+    if command(
+        ["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], root
+    ):
         raise ReleaseError("refusing to stage a build from a modified tracked source tree")
     commit = command(["git", "rev-parse", "HEAD"], root)
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -127,13 +145,15 @@ def stage_build(root: Path, build_dir: Path, output: Path, objcopy: Path) -> Non
     home = release_image.cargo_home()
     taken = {}
     for name in ("bt2usb", "bt2usb-selftest"):
-        if (build_dir / name).stat().st_size == 0:
-            raise ReleaseError(f"empty firmware: {name}")
-        digest(build_dir / name)
+        path = build_dir / name
+        if path.is_symlink() or not path.is_file():
+            raise ReleaseError(f"expected a regular, non-symlink file: {path}")
         # build.rs embeds the commit the boot log reports (src/diagnostics.rs),
         # with "-dirty" when tracked files differed: an image built from
         # other source must not be packaged under this commit.
-        firmware = (build_dir / name).read_bytes()
+        firmware = path.read_bytes()
+        if not firmware:
+            raise ReleaseError(f"empty firmware: {name}")
         if identity not in firmware or identity + b"-dirty" in firmware:
             raise ReleaseError(f"{name} does not report the clean source commit {commit}")
         if paths := release_image.unmapped_paths(firmware, root, home):
@@ -176,7 +196,7 @@ def stage_build(root: Path, build_dir: Path, output: Path, objcopy: Path) -> Non
         "target": TARGET,
         "profile": "release",
         "features": list(FEATURES),
-        "defmt_log": os.environ.get("DEFMT_LOG", "info"),
+        "defmt_log": os.environ.get("DEFMT_LOG") or "info",
         "rustc": rustc,
         "rustc_commit": compiler["commit-hash"],
         "rustc_host": compiler["host"],
@@ -255,22 +275,24 @@ def package_release(
     for field, value in expected.items():
         if metadata.get(field) != value:
             raise ReleaseError(f"build metadata does not match expected {field}")
+    input_digests = metadata.get("input_sha256")
+    artifact_digests = metadata.get("artifact_sha256")
+    if not isinstance(input_digests, dict) or not isinstance(artifact_digests, dict):
+        raise ReleaseError("build metadata lacks digest maps")
     for name in INPUTS:
         checksum = digest(root / name)
-        if (
-            digest(source / name) != checksum
-            or metadata.get("input_sha256", {}).get(name) != checksum
-        ):
+        if digest(source / name) != checksum or input_digests.get(name) != checksum:
             raise ReleaseError(f"build input differs from release source: {name}")
     for name in FIRMWARE:
-        if metadata.get("artifact_sha256", {}).get(name) != digest(source / name):
+        if artifact_digests.get(name) != digest(source / name):
             raise ReleaseError(f"build metadata artifact digest mismatch: {name}")
     sbom = json.loads((source / release_sbom.FILE_NAME).read_text(encoding="utf-8"))
     if release_sbom.sbom_identity(sbom) != (version, expected_commit):
         raise ReleaseError("SBOM does not describe the release version and source commit")
     toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))
     channel = toolchain["toolchain"]["channel"]
-    if not metadata.get("rustc", "").startswith(f"rustc {channel} "):
+    rustc = metadata.get("rustc")
+    if not isinstance(rustc, str) or not rustc.startswith(f"rustc {channel} "):
         raise ReleaseError("build compiler does not match the pinned Rust toolchain")
     names = {
         "bt2usb.elf": f"bt2usb-{tag}.elf",
@@ -287,13 +309,13 @@ def package_release(
 def rust_constant(path: Path, name: str) -> str:
     """The literal value of a top-level `const NAME: Type = value;` in `path`."""
     found = re.search(
-        rf"^(?:pub )?const {name}: [^=]+= ([^;]+);$",
+        rf"^(?:pub )?const {name}\s*:\s*[^=]+=\s*([^;]+?)\s*;",
         path.read_text(encoding="utf-8"),
         re.MULTILINE,
     )
     if found is None:
         raise ReleaseError(f"{path.name} does not define {name}")
-    return found[1]
+    return found[1].strip()
 
 
 def softdevice_prerequisite(root: Path) -> dict[str, str]:
@@ -348,13 +370,7 @@ def release_notes(root: Path, package: Path, tag: str) -> str:
     commit = metadata["source_commit"]
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ReleaseError("package build metadata has no complete source commit")
-    checksums = (package / "SHA256SUMS").read_text(encoding="utf-8").rstrip("\n")
-    if not checksums:
-        raise ReleaseError("package checksum manifest is empty")
-    for line in checksums.split("\n"):
-        entry = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.+-]+)", line)
-        if entry is None or digest(package / entry[2]) != entry[1]:
-            raise ReleaseError(f"package checksum entry does not match its file: {line!r}")
+    checksums, _ = verify_checksums(package)
     template = string.Template((root / NOTES_TEMPLATE).read_text(encoding="utf-8"))
     return template.substitute(
         kind="Prerelease" if prerelease else "Release",

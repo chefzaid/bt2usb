@@ -45,12 +45,17 @@ def check(root: Path, docs: dict[str, Document]) -> list[Finding]:
                 continue
             line = doc.line_of(match.start())
             path, _, fragment = target.partition("#")
+            if path.startswith("/"):
+                findings.append(
+                    Finding(doc.path, line, "links", f"link target {target} does not exist")
+                )
+                continue
             if path:
                 resolved = os.path.normpath(os.path.join(os.path.dirname(doc.path), path))
             else:
                 resolved = doc.path
             resolved = resolved.replace(os.sep, "/")
-            if resolved.startswith("../") or not (root / resolved).exists():
+            if resolved == ".." or resolved.startswith("../") or not (root / resolved).exists():
                 findings.append(
                     Finding(doc.path, line, "links", f"link target {target} does not exist")
                 )

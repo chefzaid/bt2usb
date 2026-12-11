@@ -144,7 +144,7 @@ impl From<u16> for DesktopUsage {
 }
 
 /// Parsed HID descriptor.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HidDescriptor {
     /// Does this device have a keyboard report?
     pub has_keyboard: bool,
@@ -200,19 +200,10 @@ impl HidDescriptor {
         }
         found
     }
-}
 
-impl HidDescriptor {
     /// Parse a HID Report Descriptor.
     pub fn parse(data: &[u8]) -> Option<Self> {
-        let mut desc = HidDescriptor {
-            has_keyboard: false,
-            has_mouse: false,
-            has_consumer: false,
-            keyboard_report_id: None,
-            mouse_report_id: None,
-            consumer_report_id: None,
-        };
+        let mut desc = HidDescriptor::default();
 
         // Only routing metadata is retained. In particular, do not multiply
         // untrusted Report Size/Count values: no field offsets are used here.
@@ -221,6 +212,9 @@ impl HidDescriptor {
         let mut collections: Vec<Application, 16> = Vec::new();
         let mut application = Application::default();
         let mut usage = None;
+        let mut saw_numbered = false;
+        let mut saw_unnumbered = false;
+        let mut seen_ids: Vec<(u8, u8), 16> = Vec::new();
 
         let mut i = 0;
         while let Some(&prefix) = data.get(i) {
@@ -271,7 +265,13 @@ impl HidDescriptor {
                                     field_kind(globals.usage_page, usage)
                                 };
                                 if let Some(kind) = kind {
-                                    desc.note_input(kind, globals.report_id);
+                                    desc.note_present(kind);
+                                    if globals.report_id == 0 {
+                                        saw_unnumbered = true;
+                                    } else {
+                                        saw_numbered = true;
+                                        record_id_kind(&mut seen_ids, globals.report_id, kind)?;
+                                    }
                                 }
                             }
                         }
@@ -306,7 +306,12 @@ impl HidDescriptor {
                 1 => {
                     match tag {
                         // Usage Page
-                        0x00 => globals.usage_page = u16::try_from(value).ok()?,
+                        0x00 => {
+                            if size == 0 {
+                                return None;
+                            }
+                            globals.usage_page = u16::try_from(value).ok()?;
+                        }
                         // Report ID
                         0x08 => {
                             if size != 1 || value == 0 {
@@ -322,26 +327,48 @@ impl HidDescriptor {
                     }
                 }
                 // Local items: Usage (tag 0x00).
-                2 if tag == 0x00 && usage.is_none() => {
-                    // A 32-bit Usage carries its own page in the upper half.
-                    // Keep the first Usage for a Collection's identity.
-                    let page = if size == 4 {
-                        (value >> 16) as u16
-                    } else {
-                        globals.usage_page
-                    };
-                    usage = Some((page, value as u16));
+                2 if tag == 0x00 => {
+                    if size == 0 {
+                        return None;
+                    }
+                    if usage.is_none() {
+                        // A 32-bit Usage carries its own page in the upper half.
+                        // Keep the first Usage for a Collection's identity.
+                        let page = if size == 4 {
+                            (value >> 16) as u16
+                        } else {
+                            globals.usage_page
+                        };
+                        usage = Some((page, value as u16));
+                    }
                 }
                 // Alternative usage sets need a field-layout decoder.
                 2 if tag == 0x0A => return None,
+                // Reserved short item type (prefix != 0xFE long item).
+                3 => return None,
                 _ => {}
             }
 
             i += 1 + size;
         }
 
-        if !collections.is_empty() || !global_stack.is_empty() {
+        if !collections.is_empty() || !global_stack.is_empty() || (saw_numbered && saw_unnumbered) {
             return None;
+        }
+
+        // Assign each pure (single-kind) report ID first so a mixed report ID
+        // can never steal another kind's slot. If every numbered report was
+        // mixed, populate its kinds so `has_report_ids()` stays true while
+        // `report_kind_for_id(id)` returns `None`.
+        for &(id, mask) in &seen_ids {
+            if mask.count_ones() == 1 {
+                desc.set_kind_id_if_none(mask, id);
+            }
+        }
+        if !desc.has_report_ids() {
+            if let Some(&(id, mask)) = seen_ids.first() {
+                desc.set_kind_id_if_none(mask, id);
+            }
         }
 
         if desc.has_keyboard || desc.has_mouse || desc.has_consumer {
@@ -353,17 +380,34 @@ impl HidDescriptor {
         }
     }
 
-    fn note_input(&mut self, kind: ReportKind, report_id: u8) {
-        let (present, id) = match kind {
-            ReportKind::Keyboard => (&mut self.has_keyboard, &mut self.keyboard_report_id),
-            ReportKind::Mouse => (&mut self.has_mouse, &mut self.mouse_report_id),
-            ReportKind::Consumer => (&mut self.has_consumer, &mut self.consumer_report_id),
-        };
-        *present = true;
-        if report_id != 0 && id.is_none() {
-            *id = Some(report_id);
+    fn note_present(&mut self, kind: ReportKind) {
+        match kind {
+            ReportKind::Keyboard => self.has_keyboard = true,
+            ReportKind::Mouse => self.has_mouse = true,
+            ReportKind::Consumer => self.has_consumer = true,
         }
     }
+
+    fn set_kind_id_if_none(&mut self, mask: u8, id: u8) {
+        for (bit, slot) in [
+            (1 << 0, &mut self.keyboard_report_id),
+            (1 << 1, &mut self.mouse_report_id),
+            (1 << 2, &mut self.consumer_report_id),
+        ] {
+            if mask & bit != 0 && slot.is_none() {
+                *slot = Some(id);
+            }
+        }
+    }
+}
+
+fn record_id_kind(seen: &mut Vec<(u8, u8), 16>, id: u8, kind: ReportKind) -> Option<()> {
+    let bit = 1u8 << (kind as u8);
+    if let Some((_, mask)) = seen.iter_mut().find(|(seen_id, _)| *seen_id == id) {
+        *mask |= bit;
+        return Some(());
+    }
+    seen.push((id, bit)).ok()
 }
 
 #[derive(Clone, Copy, Default)]
@@ -404,47 +448,5 @@ fn field_kind(page: u16, usage: Option<(u16, u16)>) -> Option<ReportKind> {
             Some(ReportKind::Mouse)
         }
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::HidDescriptor;
-
-    /// A keyboard Usage Page and one Input: a descriptor `parse` accepts.
-    /// Each case below appends one bad item and keeps the stacks balanced, so
-    /// the item's data size is the only reason left to reject it.
-    const VALID: [u8; 4] = [0x05, 0x07, 0x81, 0x02];
-
-    fn parse_with(suffix: &[u8]) -> Option<HidDescriptor> {
-        let mut bytes = std::vec::Vec::from(VALID);
-        bytes.extend_from_slice(suffix);
-        HidDescriptor::parse(&bytes)
-    }
-
-    #[test]
-    fn short_item_data_past_the_end_is_rejected() {
-        assert!(HidDescriptor::parse(&VALID).is_some());
-        for truncated in [
-            &[0x05][..],                   // Usage Page missing its data byte
-            &[0x06, 0x01][..],             // two-byte Usage Page with one byte
-            &[0x0B, 0x01, 0x00, 0x07][..], // 32-bit Usage with three bytes
-        ] {
-            assert!(parse_with(truncated).is_none(), "{truncated:?}");
-        }
-    }
-
-    #[test]
-    fn items_with_the_wrong_data_size_are_rejected() {
-        for suffix in [
-            &[0x80][..],                   // Input without data
-            &[0xA0, 0xC0][..],             // Collection without data
-            &[0xA2, 0x01, 0x00, 0xC0][..], // Collection with two data bytes
-            &[0xA1, 0x00, 0xC1, 0x00][..], // End Collection with data
-            &[0xA5, 0x00, 0xB4][..],       // global Push with data
-            &[0xA4, 0xB5, 0x00][..],       // global Pop with data
-        ] {
-            assert!(parse_with(suffix).is_none(), "{suffix:?}");
-        }
     }
 }

@@ -2,6 +2,7 @@
 //! report ID (1, 2, 3) or by payload length (`classify_report`), and with a
 //! report-ID prefix on the GATT value (`classify_notification`).
 
+use super::hid::report_protocol::{HidDescriptor, ReportKind};
 use super::hid::*;
 
 #[test]
@@ -130,4 +131,61 @@ fn classify_notification_prefers_direct_parse() {
     let data = [0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
     let report = classify_notification(&data);
     assert!(matches!(report, Some(HidReport::Keyboard(_))));
+}
+
+/// A keyboard Usage Page and one Input: a descriptor `parse` accepts.
+const VALID_DESCRIPTOR: [u8; 4] = [0x05, 0x07, 0x81, 0x02];
+
+fn parse_descriptor_with(suffix: &[u8]) -> Option<HidDescriptor> {
+    let mut bytes = std::vec::Vec::from(VALID_DESCRIPTOR);
+    bytes.extend_from_slice(suffix);
+    HidDescriptor::parse(&bytes)
+}
+
+#[test]
+fn short_item_data_past_the_end_is_rejected() {
+    assert!(HidDescriptor::parse(&VALID_DESCRIPTOR).is_some());
+    for truncated in [
+        &[0x05][..],                   // Usage Page missing its data byte
+        &[0x06, 0x01][..],             // two-byte Usage Page with one byte
+        &[0x0B, 0x01, 0x00, 0x07][..], // 32-bit Usage with three bytes
+    ] {
+        assert!(parse_descriptor_with(truncated).is_none(), "{truncated:?}");
+    }
+}
+
+#[test]
+fn items_with_the_wrong_data_size_are_rejected() {
+    for suffix in [
+        &[0x80][..],                   // Input without data
+        &[0xA0, 0xC0][..],             // Collection without data
+        &[0xA2, 0x01, 0x00, 0xC0][..], // Collection with two data bytes
+        &[0xA1, 0x00, 0xC1, 0x00][..], // End Collection with data
+        &[0xA5, 0x00, 0xB4][..],       // global Push with data
+        &[0xA4, 0xB5, 0x00][..],       // global Pop with data
+        &[0x04][..],                   // Usage Page without data
+        &[0x08][..],                   // Local Usage without data
+        &[0xFC][..],                   // reserved short item type 3
+    ] {
+        assert!(parse_descriptor_with(suffix).is_none(), "{suffix:?}");
+    }
+}
+
+#[test]
+fn mixed_numbered_and_mixed_kind_ids_do_not_misroute() {
+    // Report ID 1 = Keyboard; Report ID 2 = Keyboard + Consumer (mixed).
+    let mixed_second = [
+        0x05, 0x07, 0x85, 0x01, 0x81, 0x02, // ID 1: Keyboard
+        0x85, 0x02, 0x81, 0x02, // ID 2: Keyboard
+        0x05, 0x0C, 0x81, 0x02, // ID 2: Consumer
+    ];
+    let desc = HidDescriptor::parse(&mixed_second).unwrap();
+    assert_eq!(desc.report_kind_for_id(1), Some(ReportKind::Keyboard));
+    assert_eq!(desc.report_kind_for_id(2), None);
+    // Mixing unnumbered and numbered inputs in one descriptor is rejected.
+    let unnumbered_then_numbered = [
+        0x05, 0x07, 0x81, 0x02, // unnumbered Keyboard
+        0x05, 0x0C, 0x85, 0x02, 0x81, 0x02, // numbered Consumer
+    ];
+    assert!(HidDescriptor::parse(&unnumbered_then_numbered).is_none());
 }

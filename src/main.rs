@@ -23,15 +23,16 @@
 //!
 //! ## Async tasks (Embassy)
 //!
-//! | Task                | Responsibility                                       |
-//! |---------------------|------------------------------------------------------|
-//! | `softdevice_task`   | Runs the SoftDevice event loop; forwards USB power events |
-//! | `ble_task`          | BLE coordinator: scan, slot orchestration, flash persist |
-//! | `ble_slot{0,1}_task`| Per-slot connect/secure + HID notification loop      |
-//! | `usb_device_task`   | USB enumeration and endpoint servicing               |
-//! | `hid_writer_task`   | Dispatches aggregate state to independent USB workers |
-//! | `ui::display::task` | OLED rendering, initialization and fault recovery    |
-//! | `button_*_task`     | Per-button debounced GPIO watcher (×3)               |
+//! | Task                     | Responsibility                                        |
+//! |--------------------------|-------------------------------------------------------|
+//! | `sd_setup::softdevice_task` | Runs the SoftDevice event loop; forwards USB VBUS  |
+//! | `ble_task`               | BLE coordinator: scan, slot orchestration, flash save |
+//! | `ble_slot_task` (×2)     | Per-slot connect/secure + HID notification loop       |
+//! | `usb_device_task`        | USB enumeration and endpoint servicing                |
+//! | `hid_writer_task`        | Dispatches aggregate state to independent USB workers |
+//! | `ui::display::task`      | OLED rendering, initialization and fault recovery     |
+//! | `ui::buttons::task` (×3) | Per-button debounced GPIO watcher (UP, DOWN, SELECT)  |
+//! | `ui::status_led::task`   | Status LED pattern driver (P0.13, active low)         |
 //!
 //! The UI state machine runs in `main`, reacting to button and BLE events and
 //! publishing the latest view to the display task without waiting for I2C.
@@ -57,14 +58,9 @@ use defmt_rtt as _; // global logger
 use panic_probe as _; // panic handler → defmt
 
 use embassy_executor::Spawner;
-use embassy_nrf::gpio::AnyPin;
-use embassy_nrf::interrupt::{InterruptExt, Priority};
-use embassy_nrf::usb::vbus_detect::SoftwareVbusDetect;
-use embassy_nrf::Peri;
-use embassy_nrf::{self, bind_interrupts, interrupt, peripherals, twim};
+use embassy_nrf::{bind_interrupts, peripherals, twim};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, TrySendError};
-use nrf_softdevice::SocEvent;
 
 use crate::ble::coordinator::MAX_CONNECTIONS;
 use crate::ble::multi_conn::{self, SlotCommand, SlotEvent};
@@ -93,29 +89,9 @@ static BLE_SLOT_CMD_CHANNELS: [Channel<CriticalSectionRawMutex, SlotCommand, 2>;
 /// BLE slot workers -> coordinator event channel.
 static BLE_SLOT_EVENT_CHANNEL: Channel<CriticalSectionRawMutex, SlotEvent, 8> = Channel::new();
 
-/// Button press events → UI.
-static BUTTON_CHANNEL: Channel<CriticalSectionRawMutex, ButtonEvent, 4> = Channel::new();
-
 bind_interrupts!(struct TwimIrqs {
     TWISPI0 => twim::InterruptHandler<peripherals::TWISPI0>;
 });
-
-#[embassy_executor::task]
-async fn softdevice_task(
-    sd: &'static nrf_softdevice::Softdevice,
-    vbus: &'static SoftwareVbusDetect,
-) -> ! {
-    // Drive the software VBUS detector from SoftDevice SoC power events, since
-    // the SoftDevice owns the POWER peripheral and the application cannot read
-    // those events directly.
-    sd.run_with_callback(|event| match event {
-        SocEvent::PowerUsbDetected => vbus.detected(true),
-        SocEvent::PowerUsbRemoved => vbus.detected(false),
-        SocEvent::PowerUsbPowerReady => vbus.ready(),
-        _ => {}
-    })
-    .await
-}
 
 #[embassy_executor::task]
 async fn ble_task(sd: &'static nrf_softdevice::Softdevice) -> ! {
@@ -161,21 +137,6 @@ async fn hid_writer_task(
     hid_device::hid_writer_task(keyboard, mouse, consumer, &HID_REPORT_CHANNEL.receiver()).await
 }
 
-#[embassy_executor::task]
-async fn button_up_task(pin: Peri<'static, AnyPin>) -> ! {
-    ui::buttons::button_task(pin, ButtonEvent::Up, &BUTTON_CHANNEL.sender()).await
-}
-
-#[embassy_executor::task]
-async fn button_down_task(pin: Peri<'static, AnyPin>) -> ! {
-    ui::buttons::button_task(pin, ButtonEvent::Down, &BUTTON_CHANNEL.sender()).await
-}
-
-#[embassy_executor::task]
-async fn button_select_task(pin: Peri<'static, AnyPin>) -> ! {
-    ui::buttons::button_task(pin, ButtonEvent::Select, &BUTTON_CHANNEL.sender()).await
-}
-
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     info!(
@@ -196,21 +157,7 @@ async fn main(spawner: Spawner) {
     resets.write_value(embassy_nrf::pac::power::regs::Resetreas(reasons.bits()));
     info!("reset reason: {}", reasons);
 
-    let mut nrf_config = embassy_nrf::config::Config::default();
-    nrf_config.gpiote_interrupt_priority = Priority::P2;
-    nrf_config.time_interrupt_priority = Priority::P2;
-    // A board that feeds 5 V into VDDH runs VDD from REG0, whose erased UICR
-    // REGOUT0 means 1.8 V: too low for the OLED. Ask for 3.3 V; `init` writes
-    // it once and resets. Boards in normal-voltage mode ignore the register.
-    nrf_config.dcdc.reg0_voltage = Some(embassy_nrf::config::Reg0Voltage::_3V3);
-    let p = embassy_nrf::init(nrf_config);
-
-    // The SoftDevice reserves interrupt priorities 0, 1, and 4. Every
-    // application peripheral interrupt must run at 2, 3, 5, 6, or 7 or it will
-    // preempt SoftDevice critical sections and fault. embassy-nrf only lowers
-    // the GPIOTE and time-driver interrupts for us, so set the rest explicitly.
-    interrupt::USBD.set_priority(Priority::P2);
-    interrupt::TWISPI0.set_priority(Priority::P2);
+    let p = sd_setup::init_peripherals();
 
     let sd = nrf_softdevice::Softdevice::enable(&sd_setup::softdevice_config());
     // USB clocks from the crystal, which the SoftDevice otherwise runs only
@@ -221,7 +168,7 @@ async fn main(spawner: Spawner) {
     let usb = hid_device::init(p.USBD, vbus_detected, usb_power_ready);
     // Spawn the SoftDevice task with the VBUS detector so it can forward USB
     // power SoC events to the USB stack.
-    spawner.spawn(unwrap!(softdevice_task(sd, usb.vbus)));
+    spawner.spawn(unwrap!(sd_setup::softdevice_task(sd, usb.vbus)));
     info!("SoftDevice started");
     spawner.spawn(unwrap!(usb_device_task(usb.device)));
     spawner.spawn(unwrap!(hid_writer_task(
@@ -239,9 +186,15 @@ async fn main(spawner: Spawner) {
 
     let twi = ui::display::new_twim(p.TWISPI0, TwimIrqs, p.P0_26, p.P0_27);
     spawner.spawn(unwrap!(ui::display::task(twi)));
-    spawner.spawn(unwrap!(button_up_task(p.P0_11.into())));
-    spawner.spawn(unwrap!(button_down_task(p.P0_12.into())));
-    spawner.spawn(unwrap!(button_select_task(p.P0_24.into())));
+    spawner.spawn(unwrap!(ui::buttons::task(p.P0_11.into(), ButtonEvent::Up)));
+    spawner.spawn(unwrap!(ui::buttons::task(
+        p.P0_12.into(),
+        ButtonEvent::Down
+    )));
+    spawner.spawn(unwrap!(ui::buttons::task(
+        p.P0_24.into(),
+        ButtonEvent::Select
+    )));
     spawner.spawn(unwrap!(ui::status_led::task(p.P0_13.into())));
     info!("UI and isolated OLED tasks started");
 
@@ -251,7 +204,8 @@ async fn main(spawner: Spawner) {
     let mut stack_reported = 0;
     let mut counter_report = diagnostics::CounterReport::new();
     let mut housekeeping = Ticker::every(Duration::from_secs(1));
-    ui::display::publish(&ui.state, power.display_on());
+    let mut last_display_on = power.display_on();
+    ui::display::publish(&ui.state, last_display_on);
 
     loop {
         // Prioritize bus power and maintenance; display work is in another
@@ -259,13 +213,14 @@ async fn main(spawner: Spawner) {
         let action = embassy_futures::select::select4(
             hid_device::suspend_signal().wait(),
             housekeeping.next(),
-            BUTTON_CHANNEL.receive(),
+            ui::buttons::receive(),
             BLE_EVENT_CHANNEL.receive(),
         )
         .await;
-        match action {
+        let publish_display = match action {
             embassy_futures::select::Either4::First(suspended) => {
                 power.set_usb_suspended(suspended);
+                true
             }
             embassy_futures::select::Either4::Second(_) => {
                 power.tick();
@@ -278,9 +233,12 @@ async fn main(spawner: Spawner) {
                 if let Some(counts) = counter_report.poll(Instant::now().as_millis(), counts) {
                     info!("diagnostics: {}", counts);
                 }
-                if ui.tick(Instant::now().as_millis(), power.display_on()) {
+                let prev_dots = ui.state.scan_dots;
+                let timed_out = ui.tick(Instant::now().as_millis(), power.display_on());
+                if timed_out {
                     warn!("management request got no reply; result unknown");
                 }
+                timed_out || ui.state.scan_dots != prev_dots
             }
             embassy_futures::select::Either4::Third(button) => {
                 let was_off = !power.display_on();
@@ -296,15 +254,21 @@ async fn main(spawner: Spawner) {
                         }
                     }
                 }
+                true
             }
             embassy_futures::select::Either4::Fourth(event) => {
                 if let Some(connected) = event.link_up() {
                     power.set_ble_connected(connected);
                 }
                 ui.event(event);
+                true
             }
+        };
+        let display_on = power.display_on();
+        if publish_display || display_on != last_display_on {
+            last_display_on = display_on;
+            ui::display::publish(&ui.state, display_on);
         }
-        ui::display::publish(&ui.state, power.display_on());
         ui::status_led::publish(ui::status_led_logic::pattern(
             power.usb_suspended(),
             power.ble_connected(),

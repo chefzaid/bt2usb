@@ -7,13 +7,12 @@
 //! release. Intermediate taps/motion can be lost under sustained overload.
 
 use super::{mouse::MouseReport, HidReport};
-use core::future::{poll_fn, Future};
-use core::pin::pin;
-use core::task::Poll;
+use core::future::Future;
+use embassy_futures::select::{select, select3, Either, Either3};
 use heapless::Deque;
 
 /// BLE sources must serialize disconnect after their final report.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HidEvent {
     Report { source: usize, report: HidReport },
     Disconnected { source: usize },
@@ -81,11 +80,14 @@ impl EndpointDelivery {
     }
 
     /// An old transfer finishing after reset must not erase post-reset input.
-    /// Failure uses current state, never the stale failed packet.
-    pub fn failed(&mut self, epoch: u32) {
+    /// Failure uses current state, never the stale failed packet. Returns
+    /// `true` when `epoch` was still current.
+    pub fn failed(&mut self, epoch: u32) -> bool {
         if self.epoch == epoch {
             self.replay();
+            return true;
         }
+        false
     }
 
     pub fn succeeded(&mut self, epoch: u32) {
@@ -132,22 +134,9 @@ pub trait RetryClock {
     fn after_ms(&self, milliseconds: u64) -> impl Future<Output = ()>;
 }
 
-enum First<A, B> {
-    Left(A),
-    Right(B),
-}
-
-async fn first<A: Future, B: Future>(a: A, b: B) -> First<A::Output, B::Output> {
-    let mut a = pin!(a);
-    let mut b = pin!(b);
-    poll_fn(|cx| {
-        if let Poll::Ready(value) = a.as_mut().poll(cx) {
-            return Poll::Ready(First::Left(value));
-        }
-        b.as_mut().poll(cx).map(First::Right)
-    })
-    .await
-}
+const INITIAL_RETRY_MS: u64 = 20;
+const WRITE_TIMEOUT_MS: u64 = 100;
+const MAX_RETRY_MS: u64 = 1000;
 
 /// One independent endpoint worker. Timeouts and retries are intentionally
 /// per-worker; even an endpoint that never gets polled cannot block another.
@@ -156,12 +145,12 @@ pub async fn run_endpoint(
     sink: &mut impl ReportSink,
     clock: &impl RetryClock,
 ) -> ! {
-    let mut retry_ms = 20;
+    let mut retry_ms = INITIAL_RETRY_MS;
     loop {
         if !queue.available() {
             // Suspended or unconfigured: a write that fails once the bus is
             // back is a new failure, whatever failed before.
-            retry_ms = 20;
+            retry_ms = INITIAL_RETRY_MS;
             queue.pending().await;
             continue;
         }
@@ -173,23 +162,24 @@ pub async fn run_endpoint(
             continue;
         }
         // Lifecycle wins if reset/resume and endpoint-ready happen together.
-        let outcome = first(
+        match select3(
             queue.lifecycle(),
-            first(sink.write(&pending.report), clock.after_ms(100)),
+            sink.write(&pending.report),
+            clock.after_ms(WRITE_TIMEOUT_MS),
         )
-        .await;
-        match outcome {
-            First::Left(()) => retry_ms = 20,
-            First::Right(First::Left(Ok(()))) => {
+        .await
+        {
+            Either3::First(()) => retry_ms = INITIAL_RETRY_MS,
+            Either3::Second(Ok(())) => {
                 queue.succeeded(pending.epoch);
-                retry_ms = 20;
+                retry_ms = INITIAL_RETRY_MS;
             }
-            First::Right(First::Left(Err(()))) | First::Right(First::Right(())) => {
-                queue.failed(pending.epoch, retry_ms == 20);
-                retry_ms = match first(clock.after_ms(retry_ms), queue.lifecycle()).await {
-                    First::Left(()) => (retry_ms * 2).min(1000),
-                    // A bus reset or resume during the backoff starts over.
-                    First::Right(()) => 20,
+            Either3::Second(Err(())) | Either3::Third(()) => {
+                queue.failed(pending.epoch, retry_ms == INITIAL_RETRY_MS);
+                // Lifecycle wins if reset/resume and the backoff timer fire together.
+                retry_ms = match select(queue.lifecycle(), clock.after_ms(retry_ms)).await {
+                    Either::First(()) => INITIAL_RETRY_MS,
+                    Either::Second(()) => (retry_ms * 2).min(MAX_RETRY_MS),
                 };
             }
         }

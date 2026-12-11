@@ -120,6 +120,16 @@ fn unavailable_rssi_ranks_below_every_measurement() {
         HID_ADV
     ));
     assert_eq!(addresses(&found).as_slice(), &[2]);
+
+    // A later packet with an unavailable RSSI does not clobber a measured one.
+    assert!(!merge_advertisement(
+        &mut found,
+        2,
+        RSSI_UNAVAILABLE,
+        &[3, 9, b'K', b'B']
+    ));
+    assert_eq!(found[0].rssi, -100);
+    assert_eq!(found[0].name.as_str(), "KB");
 }
 
 #[test]

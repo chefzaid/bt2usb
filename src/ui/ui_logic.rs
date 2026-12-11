@@ -61,17 +61,6 @@ pub enum UiCommand {
     Dismiss,
 }
 
-impl UiCommand {
-    /// Whether the command changes or reads the saved devices, which the UI
-    /// tracks as one management request at a time.
-    pub fn is_management(self) -> bool {
-        matches!(
-            self,
-            UiCommand::ListPaired | UiCommand::Forget(_) | UiCommand::FactoryReset
-        )
-    }
-}
-
 /// The result of handling a button press: the new UI state plus the side
 /// effects to perform.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -178,8 +167,8 @@ pub fn on_button(
             out.screen = Screen::Managing;
             out.command = Some(UiCommand::FactoryReset);
         }
-        // Start a scan from Home or after an error.
-        (Screen::Home, ButtonEvent::Select) | (Screen::Error, ButtonEvent::Select) => {
+        // Start a scan from Home, after an error, or from Connected (to add another device).
+        (Screen::Home | Screen::Error | Screen::Connected, ButtonEvent::Select) => {
             out.screen = Screen::Scanning;
             out.selected = 0;
             out.reset_devices = true;
@@ -200,14 +189,7 @@ pub fn on_button(
             out.command = Some(UiCommand::Connect(selected));
         }
 
-        // From Connected: SELECT rescans (to add another device)...
-        (Screen::Connected, ButtonEvent::Select) => {
-            out.screen = Screen::Scanning;
-            out.selected = 0;
-            out.reset_devices = true;
-            out.command = Some(UiCommand::StartScan);
-        }
-        // ...DOWN disconnects and returns home.
+        // From Connected, DOWN disconnects and returns home.
         (Screen::Connected, ButtonEvent::Down) => {
             out.screen = Screen::Home;
             out.command = Some(UiCommand::Disconnect);

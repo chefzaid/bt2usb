@@ -50,6 +50,8 @@ pub trait CoordinatorIo {
     fn next(&mut self) -> impl Future<Output = Input<Self::Address>>;
     /// The next slot event; UI commands stay queued.
     fn slot_event(&mut self) -> impl Future<Output = SlotEvent<Self::Address>>;
+    /// A slot event already waiting in the channel, without blocking.
+    fn try_slot_event(&mut self) -> Option<SlotEvent<Self::Address>>;
     /// Report to the UI; waits while its channel is full.
     fn emit(&mut self, event: Event<Self::Address>) -> impl Future<Output = ()>;
     /// Send slot `slot`'s worker a command; waits while its channel is full.
@@ -128,6 +130,13 @@ pub async fn run<Io: CoordinatorIo>(io: &mut Io) -> ! {
                     execute(io, action).await;
                 }
                 scan = io.scan().await.unwrap_or_default();
+                // Drain worker reports queued during the scan (including the
+                // `Disconnected` replies from freeing busy slots above) before
+                // reading the next UI command, so an immediate `Connect` sees
+                // the freed slots instead of stale occupancy.
+                while let Some(event) = io.try_slot_event() {
+                    handle_slot_event(io, &mut manager, event).await;
+                }
             }
             Command::Connect(index) => {
                 let same_peer = |held: &Io::Address, seen: &Io::Address| io.same_peer(held, seen);
@@ -228,21 +237,15 @@ async fn manage<Io: CoordinatorIo>(
     let mut barrier = Quiescence::new(targets, token);
     while !barrier.complete() {
         let event = io.slot_event().await;
-        let slot = match &event {
-            SlotEvent::Quiesced { slot, token } => {
-                if barrier.acknowledge(*slot, *token) {
-                    for action in coordinator::on_slot_quiesced(manager, *slot) {
-                        execute(io, action).await;
-                    }
+        if let SlotEvent::Quiesced { slot, token } = event {
+            if barrier.acknowledge(slot, token) {
+                for action in coordinator::on_slot_quiesced(manager, slot) {
+                    execute(io, action).await;
                 }
-                continue;
             }
-            SlotEvent::Connected { slot, .. }
-            | SlotEvent::Disconnected { slot, .. }
-            | SlotEvent::LinkLost { slot, .. }
-            | SlotEvent::Error { slot, .. } => *slot,
-        };
-        if !barrier.suppresses(slot) {
+            continue;
+        }
+        if !barrier.suppresses(event.slot()) {
             handle_slot_event(io, manager, event).await;
         }
     }

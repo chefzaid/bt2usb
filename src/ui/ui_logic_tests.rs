@@ -370,25 +370,6 @@ fn long_messages_are_cut_to_the_message_capacity() {
 }
 
 #[test]
-fn only_saved_device_commands_are_management_requests() {
-    for command in [
-        UiCommand::ListPaired,
-        UiCommand::Forget(0),
-        UiCommand::FactoryReset,
-    ] {
-        assert!(command.is_management());
-    }
-    for command in [
-        UiCommand::StartScan,
-        UiCommand::Connect(0),
-        UiCommand::Disconnect,
-        UiCommand::Dismiss,
-    ] {
-        assert!(!command.is_management());
-    }
-}
-
-#[test]
 fn a_pairing_notice_is_acknowledged_with_select_or_opens_the_saved_list() {
     let mut state = UiState::new();
     state.screen = Screen::Connecting;

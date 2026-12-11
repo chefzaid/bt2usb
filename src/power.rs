@@ -48,6 +48,12 @@ pub struct PowerManager {
     usb_suspended: bool,
 }
 
+impl Default for PowerManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PowerManager {
     /// Create a new power manager.
     pub fn new() -> Self {
@@ -71,6 +77,8 @@ impl PowerManager {
         self.ble_connected = connected;
         if connected {
             self.activity();
+        } else {
+            self.update_state_with_elapsed(self.last_activity.elapsed().as_secs());
         }
     }
 
@@ -102,8 +110,13 @@ impl PowerManager {
     }
 
     /// Check if display should be on.
+    ///
+    /// USB suspend always blanks the panel to honor suspend current limits;
+    /// otherwise screen blanking is governed solely by `SCREEN_AUTO_OFF_*`
+    /// so disabling auto-off (or setting a longer timeout than `LowPower`)
+    /// is never overridden by idle power state transitions.
     pub fn display_on(&self) -> bool {
-        let base_display_on = matches!(self.state, PowerState::Active | PowerState::Idle);
+        let base_display_on = !self.usb_suspended;
         let idle_secs = self.last_activity.elapsed().as_secs();
         power_logic::screen_should_be_on(
             base_display_on,
@@ -119,9 +132,10 @@ impl PowerManager {
         // counts as activity (keeps the screen on, holds the Active state).
         if HID_ACTIVITY.swap(false, Ordering::Relaxed) {
             self.activity();
+        } else {
+            let elapsed = self.last_activity.elapsed().as_secs();
+            self.update_state_with_elapsed(elapsed);
         }
-        let elapsed = self.last_activity.elapsed().as_secs();
-        self.update_state_with_elapsed(elapsed);
     }
 
     fn update_state_with_elapsed(&mut self, elapsed_secs: u64) {

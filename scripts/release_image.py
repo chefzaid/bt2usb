@@ -36,9 +36,27 @@ def cargo_home() -> Path:
     return Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").absolute()
 
 
+def _prefix_pairs(root: Path, home: Path) -> list[tuple[Path, str]]:
+    """Unique `(path, prefix)` pairs covering resolved and unresolved spellings."""
+    candidates = [
+        (home, CARGO_HOME_PREFIX),
+        (home.resolve(), CARGO_HOME_PREFIX),
+        (root, SOURCE_PREFIX),
+        (root.resolve(), SOURCE_PREFIX),
+    ]
+    seen: set[str] = set()
+    pairs: list[tuple[Path, str]] = []
+    for path, prefix in candidates:
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            pairs.append((path, prefix))
+    return pairs
+
+
 def remap_flags(root: Path, home: Path) -> str:
     """The rustc flags that replace the checkout and Cargo home prefixes."""
-    pairs = ((home, CARGO_HOME_PREFIX), (root.resolve(), SOURCE_PREFIX))
+    pairs = _prefix_pairs(root, home)
     if any(char.isspace() for path, _ in pairs for char in str(path)):
         # Cargo splits the variable at whitespace.
         raise ValueError("build from a checkout and Cargo home without whitespace in their paths")
@@ -47,16 +65,17 @@ def remap_flags(root: Path, home: Path) -> str:
 
 def unmapped_paths(image: bytes, root: Path, home: Path) -> list[str]:
     """The build-machine paths an image still names, if any."""
-    paths = dict.fromkeys(str(path) for path in (root.resolve(), home, home.resolve()))
-    return [path for path in paths if path.encode() in image]
+    return [str(path) for path, _ in _prefix_pairs(root, home) if str(path).encode() in image]
 
 
 def usage(image: bytes) -> dict[str, int]:
     """The flash and RAM bytes the loadable segments of an ELF32 image take."""
-    if image[:6] != b"\x7fELF\x01\x01":
+    if len(image) < 0x34 or image[:6] != b"\x7fELF\x01\x01":
         raise ValueError("not a little-endian 32-bit ELF image")
     (table,) = struct.unpack_from("<I", image, 0x1C)
     entry_size, entries = struct.unpack_from("<HH", image, 0x2A)
+    if entries and (entry_size < 24 or table + entries * entry_size > len(image)):
+        raise ValueError("ELF32 program header table extends past end of image")
     taken = {"flash": 0, "ram": 0}
     for index in range(entries):
         kind, _, address, _, file_size, memory_size = struct.unpack_from(

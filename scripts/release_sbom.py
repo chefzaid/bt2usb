@@ -12,6 +12,7 @@ same commit writes the same bytes.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import tomllib
 import uuid
@@ -67,8 +68,8 @@ def tree_graph(tree: str) -> tuple[tuple[str, str], dict[tuple[str, str], set]]:
 
 def _relative(manifest_path: str, root_manifest: str) -> str:
     """A path dependency's directory relative to the repository root."""
-    root = root_manifest.replace("\\", "/").rsplit("/", 1)[0]
-    directory = manifest_path.replace("\\", "/").rsplit("/", 1)[0]
+    root = posixpath.normpath(root_manifest.replace("\\", "/").rsplit("/", 1)[0])
+    directory = posixpath.normpath(manifest_path.replace("\\", "/").rsplit("/", 1)[0])
     if not directory.startswith(root + "/"):
         raise ValueError(f"path dependency outside the repository: {manifest_path}")
     return directory[len(root) + 1 :]

@@ -21,7 +21,7 @@ const _: () = assert!(STATUS_LED_FLASH_MS > 0 && STATUS_LED_FLASH_MS < STATUS_LE
 
 /// What the status LED shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "embedded", derive(defmt::Format))]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum LedPattern {
     /// Dark: the USB bus is suspended.
     Off,
@@ -59,12 +59,12 @@ pub fn next_change_ms(pattern: LedPattern, now_ms: u64) -> Option<u64> {
         LedPattern::Off | LedPattern::On => None,
         LedPattern::Heartbeat => {
             let start = now_ms - now_ms % STATUS_LED_PERIOD_MS;
-            let edge = if now_ms - start < STATUS_LED_FLASH_MS {
-                start + STATUS_LED_FLASH_MS
+            let offset = if now_ms - start < STATUS_LED_FLASH_MS {
+                STATUS_LED_FLASH_MS
             } else {
-                start + STATUS_LED_PERIOD_MS
+                STATUS_LED_PERIOD_MS
             };
-            Some(edge)
+            start.checked_add(offset)
         }
     }
 }
@@ -129,5 +129,7 @@ mod tests {
             assert_ne!(lit(p, edge), lit(p, edge - 1));
             assert!((now..edge).all(|t| lit(p, t) == lit(p, now)));
         }
+        // Near u64::MAX, the next period boundary would overflow u64.
+        assert_eq!(next_change_ms(p, u64::MAX), None);
     }
 }

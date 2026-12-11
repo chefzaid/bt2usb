@@ -38,8 +38,11 @@ PATH_SUFFIXES = (
 PROPOSED_ADR = re.compile(r"^- Status: Proposed\b", re.MULTILINE)
 
 
-def mask_recipes(root: Path) -> set[str]:
-    text = (root / "maskfile.md").read_text(encoding="utf-8")
+def mask_recipes(root: Path, docs: dict[str, Document] | None = None) -> set[str]:
+    if docs and "maskfile.md" in docs:
+        text = docs["maskfile.md"].prose
+    else:
+        text = (root / "maskfile.md").read_text(encoding="utf-8")
     return set(re.findall(r"^## ([a-z0-9-]+)\s*$", text, re.MULTILINE))
 
 
@@ -66,7 +69,7 @@ def looks_like_path(text: str) -> bool:
 
 def check(root: Path, docs: dict[str, Document]) -> list[Finding]:
     findings: list[Finding] = []
-    recipes = mask_recipes(root)
+    recipes = mask_recipes(root, docs)
     bins, features = cargo_targets(root)
     files = tracked_files(root)
     names = {Path(name).name for name in files}
@@ -87,7 +90,7 @@ def check(root: Path, docs: dict[str, Document]) -> list[Finding]:
                         )
                     )
             if "cargo" in text or text.lstrip().startswith("--"):
-                for match in re.finditer(r"--bin[ =]([\w-]+)", text):
+                for match in re.finditer(r"""--bin[ =]["']?([\w-]+)["']?""", text):
                     if match.group(1) not in bins:
                         findings.append(
                             Finding(
@@ -97,7 +100,7 @@ def check(root: Path, docs: dict[str, Document]) -> list[Finding]:
                                 f"Cargo.toml has no binary named {match.group(1)!r}",
                             )
                         )
-                for match in re.finditer(r"--features[ =]([\w,-]+)", text):
+                for match in re.finditer(r"""--features[ =]["']?([\w,-]+)["']?""", text):
                     for feature in match.group(1).split(","):
                         if feature not in features:
                             findings.append(

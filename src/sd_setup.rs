@@ -3,7 +3,43 @@
 
 use crate::config;
 use defmt::{info, warn};
+use embassy_nrf::interrupt::{InterruptExt, Priority};
+use embassy_nrf::usb::vbus_detect::SoftwareVbusDetect;
+use embassy_nrf::{interrupt, Peripherals};
 use embassy_time::{Duration, Instant};
+use nrf_softdevice::{SocEvent, Softdevice};
+
+/// Initialize nRF52840 peripherals with interrupt priorities safe for the
+/// SoftDevice (which reserves 0, 1, and 4) and 3.3 V REG0 output for boards
+/// powered from 5 V via VDDH.
+pub fn init_peripherals() -> Peripherals {
+    let mut nrf_config = embassy_nrf::config::Config::default();
+    nrf_config.gpiote_interrupt_priority = Priority::P2;
+    nrf_config.time_interrupt_priority = Priority::P2;
+    // A board that feeds 5 V into VDDH runs VDD from REG0, whose erased UICR
+    // REGOUT0 means 1.8 V: too low for the OLED. Ask for 3.3 V; `init` writes
+    // it once and resets. Boards in normal-voltage mode ignore the register.
+    nrf_config.dcdc.reg0_voltage = Some(embassy_nrf::config::Reg0Voltage::_3V3);
+    let p = embassy_nrf::init(nrf_config);
+    // embassy-nrf only lowers GPIOTE and time-driver priorities; lower the
+    // remaining application peripheral interrupts explicitly.
+    interrupt::USBD.set_priority(Priority::P2);
+    interrupt::TWISPI0.set_priority(Priority::P2);
+    p
+}
+
+/// Run the SoftDevice event loop and forward USB power SoC events to the
+/// software VBUS detector (the SoftDevice owns POWER once enabled).
+#[embassy_executor::task]
+pub async fn softdevice_task(sd: &'static Softdevice, vbus: &'static SoftwareVbusDetect) -> ! {
+    sd.run_with_callback(|event| match event {
+        SocEvent::PowerUsbDetected => vbus.detected(true),
+        SocEvent::PowerUsbRemoved => vbus.detected(false),
+        SocEvent::PowerUsbPowerReady => vbus.ready(),
+        _ => {}
+    })
+    .await
+}
 
 /// The link count as the SoftDevice's `u8` connection and role counts.
 const LINKS: u8 = {
@@ -12,7 +48,7 @@ const LINKS: u8 = {
 };
 
 /// The ATT MTU each link offers in the MTU exchange.
-const ATT_MTU: u16 = 64;
+pub(crate) const ATT_MTU: u16 = 64;
 
 /// Bytes the vendored `nrf-softdevice` gives `sd_ble_evt_get` for one event,
 /// set by its `evt-max-size-256` feature in `Cargo.toml`.
@@ -101,27 +137,27 @@ const HFXO_START_TIMEOUT: Duration = Duration::from_millis(50);
 pub fn request_hfxo() -> bool {
     use nrf_softdevice::raw;
     let started = Instant::now();
-    // SAFETY: plain SoftDevice SVCs, valid once the SoftDevice is enabled;
-    // `running` outlives the call that writes it.
-    unsafe {
-        if raw::sd_clock_hfclk_request() != raw::NRF_SUCCESS {
-            warn!("HFXO request refused; USB may fail while the radio is idle");
-            return false;
+    // SAFETY: plain SoftDevice SVC, valid once the SoftDevice is enabled.
+    if unsafe { raw::sd_clock_hfclk_request() } != raw::NRF_SUCCESS {
+        warn!("HFXO request refused; USB may fail while the radio is idle");
+        return false;
+    }
+    loop {
+        let elapsed = started.elapsed();
+        let mut running: u32 = 0;
+        // SAFETY: plain SoftDevice SVC; `running` outlives the call that writes it.
+        if unsafe { raw::sd_clock_hfclk_is_running(&mut running) } == raw::NRF_SUCCESS
+            && running != 0
+        {
+            info!("HFXO running after {} us", elapsed.as_micros());
+            return true;
         }
-        loop {
-            let elapsed = started.elapsed();
-            let mut running: u32 = 0;
-            if raw::sd_clock_hfclk_is_running(&mut running) == raw::NRF_SUCCESS && running != 0 {
-                info!("HFXO running after {} us", elapsed.as_micros());
-                return true;
-            }
-            if elapsed > HFXO_START_TIMEOUT {
-                warn!(
-                    "HFXO not running after {} ms; USB may fail while the radio is idle",
-                    HFXO_START_TIMEOUT.as_millis()
-                );
-                return false;
-            }
+        if elapsed > HFXO_START_TIMEOUT {
+            warn!(
+                "HFXO not running after {} ms; USB may fail while the radio is idle",
+                HFXO_START_TIMEOUT.as_millis()
+            );
+            return false;
         }
     }
 }
@@ -138,22 +174,24 @@ pub fn request_hfxo() -> bool {
 pub fn enable_usb_power_events() -> (bool, bool) {
     use nrf_softdevice::raw;
     // SAFETY: plain SoftDevice SVCs, valid once the SoftDevice is enabled.
-    unsafe {
-        let ok = raw::sd_power_usbdetected_enable(1) == raw::NRF_SUCCESS
+    let ok = unsafe {
+        raw::sd_power_usbdetected_enable(1) == raw::NRF_SUCCESS
             && raw::sd_power_usbremoved_enable(1) == raw::NRF_SUCCESS
-            && raw::sd_power_usbpwrrdy_enable(1) == raw::NRF_SUCCESS;
-        if !ok {
-            warn!("failed to enable USB power events; assuming VBUS present");
-            return (true, true);
-        }
-        let mut status: u32 = 0;
-        if raw::sd_power_usbregstatus_get(&mut status) != raw::NRF_SUCCESS {
-            return (true, true);
-        }
-        // USBREGSTATUS: bit 0 = VBUSDETECT, bit 1 = OUTPUTRDY.
-        let detected = status & 0b01 != 0;
-        let ready = status & 0b10 != 0;
-        info!("USB power: vbus={} ready={}", detected, ready);
-        (detected, ready)
+            && raw::sd_power_usbpwrrdy_enable(1) == raw::NRF_SUCCESS
+    };
+    if !ok {
+        warn!("failed to enable USB power events; assuming VBUS present");
+        return (true, true);
     }
+    let mut status: u32 = 0;
+    // SAFETY: plain SoftDevice SVC; `status` outlives the call that writes it.
+    if unsafe { raw::sd_power_usbregstatus_get(&mut status) } != raw::NRF_SUCCESS {
+        warn!("failed to read USB power status; assuming VBUS present");
+        return (true, true);
+    }
+    // USBREGSTATUS: bit 0 = VBUSDETECT, bit 1 = OUTPUTRDY.
+    let detected = status & 0b01 != 0;
+    let ready = status & 0b10 != 0;
+    info!("USB power: vbus={} ready={}", detected, ready);
+    (detected, ready)
 }

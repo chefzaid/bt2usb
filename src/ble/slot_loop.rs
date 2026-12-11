@@ -88,6 +88,19 @@ pub enum SlotEvent<A> {
     },
 }
 
+impl<A> SlotEvent<A> {
+    /// The slot index that emitted this event.
+    pub fn slot(&self) -> usize {
+        match self {
+            Self::Quiesced { slot, .. }
+            | Self::Connected { slot, .. }
+            | Self::Disconnected { slot, .. }
+            | Self::LinkLost { slot, .. }
+            | Self::Error { slot, .. } => *slot,
+        }
+    }
+}
+
 /// How a single attempt (connect, secure, discover, run) ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SlotOutcome<A> {
@@ -276,8 +289,8 @@ pub async fn run<Io: SlotIo>(io: &mut Io, slot: usize) -> ! {
             }
             SlotOutcome::TakenOver(next) => AttemptEnd::TakenOver(next),
             SlotOutcome::Superseded(next_cmd) => {
-                pending_cmd = superseded(io, slot, attempt, next_cmd).await;
                 io.clear_reconnect();
+                pending_cmd = superseded(io, slot, attempt, next_cmd).await;
                 continue;
             }
         };
@@ -296,10 +309,10 @@ pub async fn run<Io: SlotIo>(io: &mut Io, slot: usize) -> ! {
                 .await;
                 retry = Some(device);
             }
-            // Not found in this attempt's window (or the link couldn't be
-            // secured): nothing new to report, try again. Meanwhile the other
-            // slot's scans ignore this device for a while, in case it
-            // advertises but will not connect.
+            // The connection attempt did not reach a live link (connect failed
+            // or link dropped before setup finished): nothing new to report,
+            // try again. Meanwhile the other slot's scans ignore this device
+            // for a while, in case it advertises but will not connect.
             NextStep::RetryQuietly(device) => {
                 io.reconnect_attempt_failed();
                 retry = Some(device);

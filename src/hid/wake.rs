@@ -1,21 +1,36 @@
 //! Remote wakeup requires a newly pressed input. Motion, releases, repeats,
 //! disconnect cleanup, and USB state recovery are deliberately ineligible.
 
+use super::consumer::ConsumerReport;
+use super::keyboard::{KeyboardReport, FIRST_KEY_USAGE};
+use super::mouse::MOUSE_BUTTON_MASK;
+#[cfg(test)]
 use super::HidReport;
 
+pub fn keyboard_press(old: &KeyboardReport, new: &KeyboardReport) -> bool {
+    new.modifier & !old.modifier != 0
+        || new.keycodes.iter().any(|key| {
+            // 0 is no key; 1..=3 are keyboard error indications.
+            *key >= FIRST_KEY_USAGE && !old.keycodes.contains(key)
+        })
+}
+
+pub fn mouse_buttons_press(old_buttons: u8, new_buttons: u8) -> bool {
+    (new_buttons & !old_buttons) & MOUSE_BUTTON_MASK != 0
+}
+
+pub fn consumer_press(old: ConsumerReport, new: ConsumerReport) -> bool {
+    new.usage != 0 && new.usage != old.usage
+}
+
+#[cfg(test)]
 pub fn new_press(previous: &HidReport, next: &HidReport) -> bool {
     match (previous, next) {
-        (HidReport::Keyboard(old), HidReport::Keyboard(new)) => {
-            new.modifier & !old.modifier != 0
-                || new.keycodes.iter().any(|key| {
-                    // 0 is no key; 1..=3 are keyboard error indications.
-                    *key > 3 && !old.keycodes.contains(key)
-                })
+        (HidReport::Keyboard(old), HidReport::Keyboard(new)) => keyboard_press(old, new),
+        (HidReport::Mouse(old), HidReport::Mouse(new)) => {
+            mouse_buttons_press(old.buttons, new.buttons)
         }
-        (HidReport::Mouse(old), HidReport::Mouse(new)) => (new.buttons & !old.buttons) & 0x1f != 0,
-        (HidReport::Consumer(old), HidReport::Consumer(new)) => {
-            new.usage != 0 && new.usage != old.usage
-        }
+        (HidReport::Consumer(old), HidReport::Consumer(new)) => consumer_press(*old, *new),
         _ => false,
     }
 }

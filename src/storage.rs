@@ -68,7 +68,7 @@ pub struct BondInfo {
 }
 
 /// A paired device record stored in flash.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairedDevice {
     /// BLE address (6 bytes + 1 address type byte).
     pub address: Address,
@@ -177,9 +177,47 @@ fn resolve(irk: &[u8; 16], address: &[u8; 6]) -> bool {
 
 /// In-memory cache of paired devices, synced with flash. The decisions live
 /// in the host-tested [`DeviceList`]; this shell does the flash I/O and logs.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct DeviceStore {
     list: DeviceList,
+}
+
+fn map_storage<F: embedded_storage_async::nor_flash::NorFlash>(
+    flash: &mut F,
+) -> sequential_storage::map::MapStorage<u8, &mut F, NoCache> {
+    // The range check in `MapConfig::new` runs at compile time.
+    let config =
+        const { sequential_storage::map::MapConfig::new(STORAGE_FLASH_START..STORAGE_FLASH_END) };
+    sequential_storage::map::MapStorage::<u8, _, _>::new(flash, config, NoCache)
+}
+
+/// Retry a SoftDevice flash operation with short backoff: flash writes and
+/// erases need radio-idle timeslots and can fail transiently while BLE links
+/// are active.
+async fn retry_flash<E: core::fmt::Debug>(
+    label: &str,
+    mut op: impl AsyncFnMut() -> Result<(), E>,
+) -> Result<(), StoreError> {
+    for attempt in 1..=FLASH_WRITE_ATTEMPTS {
+        match op().await {
+            Ok(()) => return Ok(()),
+            Err(_) if attempt < FLASH_WRITE_ATTEMPTS => {
+                COUNTERS.bump(Counter::FlashWriteRetries);
+                warn!("Flash {} busy (attempt {}), retrying", label, attempt);
+                Timer::after(Duration::from_millis(FLASH_RETRY_BACKOFF_MS)).await;
+            }
+            Err(e) => {
+                COUNTERS.bump(Counter::FlashWriteFailures);
+                error!(
+                    "Flash {} failed after {} attempts: {:?}",
+                    label,
+                    FLASH_WRITE_ATTEMPTS,
+                    defmt::Debug2Format(&e)
+                );
+            }
+        }
+    }
+    Err(StoreError::Flash)
 }
 
 impl DeviceStore {
@@ -197,14 +235,7 @@ impl DeviceStore {
     ) {
         let mut buf = FlashBuffer::<MAX_RECORD_SIZE>::new();
 
-        // sequential-storage 7 exposes a stateful `MapStorage` (the standalone
-        // `map::fetch_item` free function was removed). It borrows the flash for
-        // the duration of the access and is dropped before we return. The
-        // range check in `MapConfig::new` runs at compile time.
-        let config = const {
-            sequential_storage::map::MapConfig::new(STORAGE_FLASH_START..STORAGE_FLASH_END)
-        };
-        let mut map = sequential_storage::map::MapStorage::<u8, _, _>::new(flash, config, NoCache);
+        let mut map = map_storage(flash);
 
         match map
             .fetch_item::<&[u8]>(&mut buf.0, &KEY_PAIRED_DEVICES)
@@ -256,41 +287,15 @@ impl DeviceStore {
             return Err(StoreError::Serialization);
         };
 
-        let config = const {
-            sequential_storage::map::MapConfig::new(STORAGE_FLASH_START..STORAGE_FLASH_END)
-        };
-        let mut map = sequential_storage::map::MapStorage::<u8, _, _>::new(flash, config, NoCache);
-
-        // SoftDevice flash operations need radio-idle timeslots and can fail with
-        // a transient busy/timeout error while BLE links are active (this save
-        // runs right at connect time). Retry a few times with a short backoff.
-        for attempt in 1..=FLASH_WRITE_ATTEMPTS {
-            match map
-                .store_item::<&[u8]>(&mut buf.0, &KEY_PAIRED_DEVICES, &item)
+        let mut map = map_storage(flash);
+        retry_flash("write", async || {
+            map.store_item::<&[u8]>(&mut buf.0, &KEY_PAIRED_DEVICES, &item)
                 .await
-            {
-                Ok(_) => {
-                    info!("Saved {} devices to flash", self.list.len());
-                    self.list.mark_saved();
-                    return Ok(());
-                }
-                Err(e) => {
-                    if attempt < FLASH_WRITE_ATTEMPTS {
-                        COUNTERS.bump(Counter::FlashWriteRetries);
-                        warn!("Flash write busy (attempt {}), retrying", attempt);
-                        Timer::after(Duration::from_millis(FLASH_RETRY_BACKOFF_MS)).await;
-                    } else {
-                        COUNTERS.bump(Counter::FlashWriteFailures);
-                        error!(
-                            "Flash write failed after {} attempts: {:?}",
-                            FLASH_WRITE_ATTEMPTS,
-                            defmt::Debug2Format(&e)
-                        );
-                    }
-                }
-            }
-        }
-        Err(StoreError::Flash)
+        })
+        .await?;
+        info!("Saved {} devices to flash", self.list.len());
+        self.list.mark_saved();
+        Ok(())
     }
 
     /// The device stored at `address`, or whose bond resolves it.
@@ -333,13 +338,10 @@ impl DeviceStore {
         };
         crate::ble::management::commit(self, candidate, async |next| {
             if reset.erase_first {
-                flash
-                    .erase(STORAGE_FLASH_START, STORAGE_FLASH_END)
-                    .await
-                    .map_err(|_| {
-                        COUNTERS.bump(Counter::FlashWriteFailures);
-                        StoreError::Flash
-                    })?;
+                retry_flash("erase", async || {
+                    flash.erase(STORAGE_FLASH_START, STORAGE_FLASH_END).await
+                })
+                .await?;
             }
             next.save_to_flash(flash).await
         })
@@ -370,23 +372,26 @@ impl DeviceStore {
             bond,
         };
         match self.list.add(stored, &resolve) {
-            AddOutcome::Unchanged => return Ok(Stored::Unchanged),
-            AddOutcome::Updated => info!("Updated existing paired device"),
+            AddOutcome::Unchanged => Ok(Stored::Unchanged),
+            AddOutcome::Updated => {
+                info!("Updated existing paired device");
+                Ok(Stored::Saved)
+            }
             AddOutcome::BondReplaced => {
                 warn!("New keys replaced the bond of a saved device with the same identity");
-                return Ok(Stored::ReplacedBond);
+                Ok(Stored::ReplacedBond)
             }
             AddOutcome::Added => {
                 info!("Added paired device - now storing {}", self.list.len());
+                Ok(Stored::Saved)
             }
             AddOutcome::AddedAfterEviction(identity) => {
                 warn!("Paired device store full - evicting oldest entry");
                 info!("Added paired device - now storing {}", self.list.len());
-                return Ok(Stored::RemovedOldest(identity.map(to_address)));
+                Ok(Stored::RemovedOldest(identity.map(to_address)))
             }
-            AddOutcome::BondRefused => return refuse_bond(),
+            AddOutcome::BondRefused => refuse_bond(),
         }
-        Ok(Stored::Saved)
     }
 
     /// Iterate paired devices most-recently-added first, for auto-reconnect of

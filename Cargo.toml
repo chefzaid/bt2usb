@@ -48,7 +48,7 @@ embedded = ["dep:embassy-executor", "dep:embassy-nrf", "dep:embassy-time",
             "dep:cortex-m", "dep:cortex-m-rt", "cortex-m-rt/paint-stack",
             "dep:embedded-hal", "dep:embedded-hal-async",
             "dep:sequential-storage", "dep:embedded-storage-async",
-            "dep:defmt", "dep:defmt-rtt", "dep:panic-probe", 
+            "dep:defmt-rtt", "dep:panic-probe",
             "dep:static_cell", "heapless/defmt-03", "defmt"]
 # Enable defmt formatting (for embedded builds)
 defmt = ["dep:defmt"]
@@ -65,7 +65,7 @@ sim = ["dep:embassy-executor", "dep:embassy-nrf", "dep:embassy-time",
        "dep:embassy-sync",
        "dep:embedded-graphics",
        "dep:cortex-m", "dep:cortex-m-rt", "dep:embedded-hal", "dep:embedded-hal-async",
-       "dep:defmt", "dep:defmt-rtt", "dep:panic-probe",
+       "dep:defmt-rtt", "dep:panic-probe",
        "dep:static_cell", "heapless/defmt-03", "defmt",
        "cortex-m/critical-section-single-core"]
 

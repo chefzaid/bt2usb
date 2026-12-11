@@ -53,11 +53,14 @@ fn gatt_wait(portal: &Portal<u8>) -> Pin<Box<impl Future<Output = u8> + '_>> {
 /// `usable-from-interrupts` feature, as in the firmware, the portal locks a
 /// `ThreadModeRawMutex`, which on the host accepts only that thread.
 fn in_thread_mode(test: impl FnOnce() + Send + 'static) {
-    let finished = std::thread::Builder::new()
-        .name("main".into())
-        .spawn(test)
-        .map(|thread| thread.join());
-    assert!(matches!(finished, Ok(Ok(()))), "the test thread failed");
+    let spawned = std::thread::Builder::new().name("main".into()).spawn(test);
+    let Ok(handle) = spawned else {
+        assert!(spawned.is_ok(), "failed to spawn main-named test thread");
+        return;
+    };
+    if let Err(payload) = handle.join() {
+        std::panic::resume_unwind(payload);
+    }
 }
 
 #[test]

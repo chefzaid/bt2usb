@@ -90,6 +90,10 @@ impl CoordinatorIo for Shell<'_> {
         self.slot_event_rx.receive().await
     }
 
+    fn try_slot_event(&mut self) -> Option<SlotEvent> {
+        self.slot_event_rx.try_receive().ok()
+    }
+
     async fn emit(&mut self, event: BleEvent) {
         self.event_tx.send(event).await;
     }
@@ -101,8 +105,7 @@ impl CoordinatorIo for Shell<'_> {
     }
 
     async fn scan(&mut self) -> Option<Vec<DiscoveredDevice, BLE_MAX_DISCOVERED>> {
-        let result = scanner::scan(self.sd, self.event_tx).await;
-        result.ok().map(|scan| scan.devices)
+        scanner::scan(self.sd, self.event_tx).await.ok()
     }
 
     fn same_peer(&self, held: &Address, seen: &Address) -> bool {
@@ -158,37 +161,40 @@ impl CoordinatorIo for Shell<'_> {
             self.emit(BleEvent::Error(BleErrorTag::BondRefused)).await;
             return;
         }
-        let mut store = DEVICE_STORE.lock().await;
-        let mut paired = PairedDevice::new(device.address, device.name.as_str(), device.rssi);
-        let bond = bonder().bond_for_address(device.address);
-        paired.bond = bond;
-        let stored = match store.add(paired) {
-            // RAM now holds what the store does: the new keys are saved, and
-            // the keys of a device evicted to make room are gone.
-            Ok(stored) => {
-                if let Some(bond) = bond {
-                    bonder().mark_saved(&bond);
+        let (refused, notice) = {
+            let mut store = DEVICE_STORE.lock().await;
+            let mut paired = PairedDevice::new(device.address, device.name.as_str(), device.rssi);
+            let bond = bonder().bond_for_address(device.address);
+            paired.bond = bond;
+            let (stored, refused) = match store.add(paired) {
+                // RAM now holds what the store does: the new keys are saved, and
+                // the keys of a device evicted to make room are gone.
+                Ok(stored) => {
+                    if let Some(bond) = bond {
+                        bonder().mark_saved(&bond);
+                    }
+                    if let Stored::RemovedOldest(Some(identity)) = stored {
+                        bonder().forget_identity(identity);
+                    }
+                    (Some(stored), false)
                 }
-                if let Stored::RemovedOldest(Some(identity)) = stored {
-                    bonder().forget_identity(identity);
+                // The store refuses what `Bonder` should already have refused;
+                // drop exactly those keys so RAM holds what flash will.
+                Err(_) => {
+                    if let Some(bond) = bond {
+                        bonder().forget_bond(&bond);
+                    }
+                    (None, true)
                 }
-                Some(stored)
-            }
-            // The store refuses what `Bonder` should already have refused;
-            // drop exactly those keys so RAM holds what flash will.
-            Err(_) => {
-                if let Some(bond) = bond {
-                    bonder().forget_bond(&bond);
-                }
-                self.event_tx
-                    .send(BleEvent::Error(BleErrorTag::BondRefused))
-                    .await;
-                None
-            }
+            };
+            let saved = store.save_to_flash(&mut self.flash).await.is_ok();
+            (refused, management::persist_report(stored.as_ref(), saved))
         };
-        let saved = store.save_to_flash(&mut self.flash).await.is_ok();
-        if let Some(event) = management::persist_report(stored.as_ref(), saved) {
-            self.event_tx.send(event).await;
+        if refused {
+            self.emit(BleEvent::Error(BleErrorTag::BondRefused)).await;
+        }
+        if let Some(event) = notice {
+            self.emit(event).await;
         }
     }
 

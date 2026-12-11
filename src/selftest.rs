@@ -38,13 +38,14 @@ mod stack_logic;
 mod ui;
 mod usb;
 
-// The pure BLE files: the advertisement parser for the scan stage, and the
-// coordinator and message types the shared `ui` controller speaks. The
-// SoftDevice-coupled BLE tasks are not part of this image.
+// The pure BLE files: the advertisement parser and scan list for the scan
+// stage, and the coordinator and message types the shared `ui` controller
+// speaks. The SoftDevice-coupled BLE tasks are not part of this image.
 mod ble {
     pub mod adv_parser;
     pub mod coordinator;
     pub mod messages;
+    pub mod scan_list;
 }
 
 use defmt::{info, unwrap, warn};
@@ -53,12 +54,10 @@ use panic_probe as _;
 
 use embassy_executor::Spawner;
 use embassy_nrf::gpio::{AnyPin, Input, Level, Output, OutputDrive, Pull};
-use embassy_nrf::interrupt::{InterruptExt, Priority};
-use embassy_nrf::usb::vbus_detect::SoftwareVbusDetect;
-use embassy_nrf::{bind_interrupts, interrupt, peripherals, twim, Peri};
+use embassy_nrf::{bind_interrupts, peripherals, twim, Peri};
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use nrf_softdevice::ble::central;
-use nrf_softdevice::{SocEvent, Softdevice};
+use nrf_softdevice::Softdevice;
 use sequential_storage::cache::NoCache;
 use sequential_storage::map::{MapConfig, MapStorage};
 
@@ -68,9 +67,6 @@ bind_interrupts!(struct TwimIrqs {
     TWISPI0 => twim::InterruptHandler<peripherals::TWISPI0>;
 });
 
-/// SSD1306 7-bit I²C address (0x3C on nearly every 128×64 module; 0x3D if its
-/// address jumper is moved).
-const OLED_ADDR: u8 = 0x3C;
 /// Map key for the flash round-trip record. The real firmware only uses key
 /// 0x01 (paired devices), and this record is removed again afterwards.
 const SELFTEST_KEY: u8 = 0xFE;
@@ -78,8 +74,8 @@ const SELFTEST_KEY: u8 = 0xFE;
 const USB_ENUM_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait for each button press.
 const BUTTON_TIMEOUT: Duration = Duration::from_secs(20);
-/// BLE scan window.
-const SCAN_TIME: Duration = Duration::from_secs(8);
+/// BLE scan window (matches the firmware's user scan).
+const SCAN_TIME: Duration = Duration::from_secs(config::BLE_SCAN_DURATION_SECS);
 /// How long the optional deliberate overflow waits for SELECT.
 const OVERFLOW_OFFER: Duration = Duration::from_secs(10);
 
@@ -106,17 +102,6 @@ impl Tally {
 }
 
 #[embassy_executor::task]
-async fn softdevice_task(sd: &'static Softdevice, vbus: &'static SoftwareVbusDetect) -> ! {
-    sd.run_with_callback(|event| match event {
-        SocEvent::PowerUsbDetected => vbus.detected(true),
-        SocEvent::PowerUsbRemoved => vbus.detected(false),
-        SocEvent::PowerUsbPowerReady => vbus.ready(),
-        _ => {}
-    })
-    .await
-}
-
-#[embassy_executor::task]
 async fn usb_device_task(device: embassy_usb::UsbDevice<'static, hid_device::UsbDriver>) -> ! {
     hid_device::run_usb_device(device).await
 }
@@ -134,22 +119,17 @@ async fn main(spawner: Spawner) {
     // As the firmware does; stage 7 checks that nothing changed it since.
     let guard = stack::enable_guard_logged();
     stack::log_previous_overflow();
+    // Read and clear reset causes before the SoftDevice takes over POWER.
+    let resets = embassy_nrf::pac::POWER.resetreas();
+    let reasons = diagnostics::ResetReasons::from_register(resets.read().0);
+    resets.write_value(embassy_nrf::pac::power::regs::Resetreas(reasons.bits()));
+    info!("reset reason: {}", reasons);
 
-    // Same interrupt priorities as the firmware: the SoftDevice reserves 0, 1, 4.
-    let mut nrf_config = embassy_nrf::config::Config::default();
-    nrf_config.gpiote_interrupt_priority = Priority::P2;
-    nrf_config.time_interrupt_priority = Priority::P2;
-    // A board that feeds 5 V into VDDH runs VDD from REG0, whose erased UICR
-    // REGOUT0 means 1.8 V: too low for the OLED. Ask for 3.3 V; `init` writes
-    // it once and resets. Boards in normal-voltage mode ignore the register.
-    nrf_config.dcdc.reg0_voltage = Some(embassy_nrf::config::Reg0Voltage::_3V3);
-    let p = embassy_nrf::init(nrf_config);
+    let p = sd_setup::init_peripherals();
     // The status LED (P0.13, active low) stays lit for the whole run, so a
     // look at the board checks it (docs/first-flash.md).
     let _status_led = Output::new(p.P0_13, Level::Low, OutputDrive::Standard);
     info!("status LED (P0.13) lit for the whole self-test: check it by eye");
-    interrupt::USBD.set_priority(Priority::P2);
-    interrupt::TWISPI0.set_priority(Priority::P2);
 
     let mut tally = Tally::default();
 
@@ -173,7 +153,7 @@ async fn main(spawner: Spawner) {
 
     let (vbus_detected, usb_power_ready) = sd_setup::enable_usb_power_events();
     let mut usb = hid_device::init(p.USBD, vbus_detected, usb_power_ready);
-    spawner.spawn(unwrap!(softdevice_task(sd, usb.vbus)));
+    spawner.spawn(unwrap!(sd_setup::softdevice_task(sd, usb.vbus)));
 
     // 2. Flash.
     check_flash(sd, &mut tally).await;
@@ -210,7 +190,8 @@ async fn main(spawner: Spawner) {
         ui::display::StopSafeI2c::new(ui::display::new_twim(p.TWISPI0, TwimIrqs, p.P0_26, p.P0_27));
     // Control byte 0x00 (command stream) + 0xAE (display off): harmless, and
     // the panel is re-initialised right after. A missing panel NACKs here.
-    let probe = embedded_hal_async::i2c::I2c::write(&mut twi, OLED_ADDR, &[0x00, 0xAE]);
+    let probe_cmd = ui::ssd1306::display_on_command(false);
+    let probe = embedded_hal_async::i2c::I2c::write(&mut twi, ui::ssd1306::ADDRESS, &probe_cmd);
     match ui::display::finish_or_stop(probe).await {
         Ok(()) => {
             tally.pass("oled i2c", "SSD1306 acknowledged at 0x3C");
@@ -228,10 +209,13 @@ async fn main(spawner: Spawner) {
                 Err(_) => tally.fail("oled render", "SSD1306 initialization failed"),
             }
         }
-        Err(_) => tally.fail(
-            "oled i2c",
-            "no ACK at 0x3C: check SDA=P0.26, SCL=P0.27, VCC, GND (or a 0x3D module)",
-        ),
+        Err(_) => {
+            tally.fail(
+                "oled i2c",
+                "no ACK at 0x3C: check SDA=P0.26, SCL=P0.27, VCC, GND (or a 0x3D module)",
+            );
+            tally.skip("oled render", "needs OLED ACK");
+        }
     }
 
     // 5. Buttons.
@@ -424,23 +408,28 @@ async fn check_ble_scan(sd: &Softdevice, tally: &mut Tally) {
         SCAN_TIME.as_secs()
     );
     let mut adverts: u32 = 0;
-    let mut hid_seen: heapless::Vec<nrf_softdevice::ble::Address, 8> = heapless::Vec::new();
+    let mut found: heapless::Vec<
+        ble::coordinator::DeviceInfo<nrf_softdevice::ble::Address>,
+        { config::BLE_MAX_DISCOVERED },
+    > = heapless::Vec::new();
     let scan_config = central::ScanConfig {
         active: true,
         ..Default::default()
     };
     let scan = central::scan(sd, &scan_config, |params| {
         adverts += 1;
-        // SAFETY: the SoftDevice guarantees `p_data`/`len` describe the report.
-        let data =
-            unsafe { core::slice::from_raw_parts(params.data.p_data, params.data.len as usize) };
-        if ble::adv_parser::contains_hid_service_uuid(data) {
-            let addr = nrf_softdevice::ble::Address::from_raw(params.peer_addr);
-            if !hid_seen.contains(&addr) && hid_seen.push(addr).is_ok() {
-                let name = ble::adv_parser::extract_device_name(data);
-                info!("BLE: HID device '{}' (RSSI {})", name.as_str(), params.rssi);
-            }
+        if params.type_.connectable() == 0 && params.type_.scan_response() == 0 {
+            return None::<()>;
         }
+        let data = if params.data.p_data.is_null() {
+            &[]
+        } else {
+            // SAFETY: the SoftDevice guarantees a non-null `p_data` and `len`
+            // describe the report for the duration of this callback.
+            unsafe { core::slice::from_raw_parts(params.data.p_data, params.data.len as usize) }
+        };
+        let addr = nrf_softdevice::ble::Address::from_raw(params.peer_addr);
+        ble::scan_list::merge_advertisement(&mut found, addr, params.rssi, data);
         None::<()>
     });
     match with_timeout(SCAN_TIME, scan).await {
@@ -452,10 +441,18 @@ async fn check_ble_scan(sd: &Softdevice, tally: &mut Tally) {
             return;
         }
     }
+    ble::scan_list::strongest_first(&mut found);
+    for device in &found {
+        info!(
+            "BLE: HID device '{}' (RSSI {})",
+            device.name.as_str(),
+            device.rssi
+        );
+    }
     info!(
         "BLE: {} advertisements, {} HID devices",
         adverts,
-        hid_seen.len()
+        found.len()
     );
     if adverts > 0 {
         tally.pass("ble scan", "radio receives advertisements");

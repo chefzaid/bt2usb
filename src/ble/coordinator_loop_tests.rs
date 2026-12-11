@@ -373,3 +373,58 @@ fn a_failed_store_write_reports_storage_failed_and_keeps_the_device() {
     );
     assert_eq!(*bench.state.saved.borrow(), [KEYBOARD, MOUSE]);
 }
+
+#[test]
+fn connect_right_after_scan_sees_slots_freed_during_the_scan() {
+    let bench = Bench::new(&[MOUSE, KEYBOARD]);
+    let mut fake = bench.fake();
+    let mut coordinator = pin!(run(&mut fake));
+    bench.settle(&mut coordinator);
+    bench.connected(&mut coordinator, 0, MOUSE);
+    bench.connected(&mut coordinator, 1, KEYBOARD);
+    bench.take();
+
+    bench.ui(&mut coordinator, Command::StartScan);
+    bench.take();
+
+    // Both workers finish disconnecting while the scan runs, and the user
+    // queues Connect(0) before the coordinator returns to its main select loop.
+    let attempt0 = bench.attempt(0);
+    let attempt1 = bench.attempt(1);
+    bench
+        .state
+        .events
+        .borrow_mut()
+        .push_back(SlotEvent::Disconnected {
+            slot: 0,
+            attempt: attempt0,
+        });
+    bench
+        .state
+        .events
+        .borrow_mut()
+        .push_back(SlotEvent::Disconnected {
+            slot: 1,
+            attempt: attempt1,
+        });
+    bench
+        .state
+        .commands
+        .borrow_mut()
+        .push_back(Command::Connect(0));
+    bench.state.scans.borrow_mut().push_back(Some(vec![REMOTE]));
+    bench.settle(&mut coordinator);
+
+    let remote = SlotCommand::Connect {
+        device: device(REMOTE),
+        attempt: bench.attempt(0),
+    };
+    assert_eq!(
+        bench.take(),
+        [
+            Call::Emit(shows(&["Keyboard"])),
+            Call::Emit(Event::Disconnected),
+            Call::Send(0, remote),
+        ]
+    );
+}

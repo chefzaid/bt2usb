@@ -7,8 +7,8 @@
 
 use super::consumer::{ConsumerReport, MAX_CONSUMER_USAGE};
 use super::delivery::HidEvent;
-use super::keyboard::KeyboardReport;
-use super::mouse::MouseReport;
+use super::keyboard::{KeyboardReport, ERROR_ROLLOVER, FIRST_KEY_USAGE};
+use super::mouse::{MouseReport, MOUSE_BUTTON_MASK};
 use super::{wake, HidReport};
 use heapless::Vec;
 
@@ -46,22 +46,13 @@ impl InputAggregator {
                 let merged = match report {
                     HidReport::Keyboard(mut next) => {
                         next.reserved = 0;
-                        update.wake = wake::new_press(
-                            &HidReport::Keyboard(slot.keyboard),
-                            &HidReport::Keyboard(next),
-                        );
+                        update.wake = wake::keyboard_press(&slot.keyboard, &next);
                         slot.keyboard = next;
                         HidReport::Keyboard(self.keyboard())
                     }
                     HidReport::Mouse(mut next) => {
-                        next.buttons &= 0x1f;
-                        update.wake = wake::new_press(
-                            &HidReport::Mouse(MouseReport {
-                                buttons: slot.mouse_buttons,
-                                ..MouseReport::default()
-                            }),
-                            &HidReport::Mouse(next),
-                        );
+                        next.buttons &= MOUSE_BUTTON_MASK;
+                        update.wake = wake::mouse_buttons_press(slot.mouse_buttons, next.buttons);
                         slot.mouse_buttons = next.buttons;
                         next.buttons = self.mouse_buttons();
                         HidReport::Mouse(next)
@@ -70,10 +61,7 @@ impl InputAggregator {
                         if next.usage > MAX_CONSUMER_USAGE {
                             return update;
                         }
-                        update.wake = wake::new_press(
-                            &HidReport::Consumer(slot.consumer),
-                            &HidReport::Consumer(next),
-                        );
+                        update.wake = wake::consumer_press(slot.consumer, next);
                         slot.consumer = next;
                         HidReport::Consumer(self.consumer())
                     }
@@ -98,38 +86,29 @@ impl InputAggregator {
         update
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`keys` is [bool; 256] and is indexed only by a u8 keycode, so every index is at most 255"
-    )]
     fn keyboard(&self) -> KeyboardReport {
         let mut report = KeyboardReport::default();
-        let mut keys = [false; 256];
+        let mut count = 0usize;
         let mut overflow = false;
         for source in &self.sources {
             report.modifier |= source.keyboard.modifier;
             for key in source.keyboard.keycodes {
-                if (1..=3).contains(&key) {
+                if (ERROR_ROLLOVER..FIRST_KEY_USAGE).contains(&key) {
                     overflow = true;
-                }
-                if key > 3 {
-                    keys[key as usize] = true;
+                } else if key >= FIRST_KEY_USAGE && !report.keycodes.contains(&key) {
+                    if let Some(slot) = report.keycodes.get_mut(count) {
+                        *slot = key;
+                        count += 1;
+                    } else {
+                        overflow = true;
+                    }
                 }
             }
-        }
-        let mut slots = report.keycodes.iter_mut();
-        for (key, pressed) in keys.iter().enumerate().skip(4) {
-            if !pressed {
-                continue;
-            }
-            let Some(slot) = slots.next() else {
-                overflow = true;
-                break;
-            };
-            *slot = key as u8;
         }
         if overflow {
-            report.keycodes = [1; 6];
+            report.keycodes = [ERROR_ROLLOVER; 6];
+        } else if let Some(used) = report.keycodes.get_mut(..count) {
+            used.sort_unstable();
         }
         report
     }

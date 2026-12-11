@@ -117,6 +117,10 @@ impl CoordinatorIo for Fake {
         poll_fn(|_| next(&self.0.events).map_or(Poll::Pending, Poll::Ready)).await
     }
 
+    fn try_slot_event(&mut self) -> Option<SlotEvent<u8>> {
+        next(&self.0.events)
+    }
+
     async fn emit(&mut self, event: Event<u8>) {
         self.call(Call::Emit(event));
     }

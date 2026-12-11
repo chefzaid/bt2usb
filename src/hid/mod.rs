@@ -17,7 +17,7 @@ pub mod wake;
 
 use report_protocol::{HidDescriptor, ReportKind};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum HidReport {
     Keyboard(keyboard::KeyboardReport),
@@ -63,19 +63,22 @@ enum KindSource {
     Inferred,
 }
 
+/// Classify a payload given a conventional report ID (`1` keyboard, `2` mouse,
+/// `3` consumer), falling back to payload length inference for other IDs.
 pub fn classify_report(report_id: u8, data: &[u8]) -> Option<HidReport> {
-    match report_id {
-        1 => parse_by_kind(ReportKind::Keyboard, data, KindSource::Inferred),
-        2 => parse_by_kind(ReportKind::Mouse, data, KindSource::Inferred),
-        3 => parse_by_kind(ReportKind::Consumer, data, KindSource::Inferred),
-        _ => infer_from_length(data),
+    match conventional_kind(report_id) {
+        Some(kind) => parse_by_kind(kind, data, KindSource::Inferred),
+        None => infer_from_length(data),
     }
 }
 
+/// Classify a notification without a descriptor, trying a conventional report
+/// ID prefix first and falling back to unprefixed payload-length inference.
 pub fn classify_notification(data: &[u8]) -> Option<HidReport> {
-    classify_report_id_prefix(data).or_else(|| classify_report(0, data))
+    classify_report_id_prefix(data).or_else(|| infer_from_length(data))
 }
 
+/// Classify a notification using an optional parsed HID Report Descriptor.
 pub fn classify_notification_with_hint(
     data: &[u8],
     descriptor: Option<&HidDescriptor>,
@@ -147,6 +150,15 @@ pub fn classify_gatt_notification(
     }
 }
 
+fn conventional_kind(report_id: u8) -> Option<ReportKind> {
+    match report_id {
+        1 => Some(ReportKind::Keyboard),
+        2 => Some(ReportKind::Mouse),
+        3 => Some(ReportKind::Consumer),
+        _ => None,
+    }
+}
+
 fn parse_by_kind(kind: ReportKind, data: &[u8], source: KindSource) -> Option<HidReport> {
     // These decoders support only fixed byte-aligned layouts. Silently taking
     // the first bytes of NKRO/16-bit-axis reports generates unintended input.
@@ -158,7 +170,7 @@ fn parse_by_kind(kind: ReportKind, data: &[u8], source: KindSource) -> Option<Hi
             KindSource::Inferred => keyboard::KeyboardReport::from_ble_bytes(data),
         }
         .map(HidReport::Keyboard),
-        (ReportKind::Mouse, 3..=mouse::MOUSE_REPORT_SIZE) => {
+        (ReportKind::Mouse, mouse::BOOT_MOUSE_REPORT_SIZE..=mouse::MOUSE_REPORT_SIZE) => {
             mouse::MouseReport::from_ble_bytes(data).map(HidReport::Mouse)
         }
         (ReportKind::Consumer, consumer::CONSUMER_REPORT_SIZE) => {
@@ -169,33 +181,23 @@ fn parse_by_kind(kind: ReportKind, data: &[u8], source: KindSource) -> Option<Hi
 }
 
 fn classify_report_id_prefix(data: &[u8]) -> Option<HidReport> {
-    // A lone ID byte has an empty payload, which no arm below accepts.
+    // A lone ID byte has an empty payload, which `parse_by_kind` rejects.
     let (&report_id, payload) = data.split_first()?;
-    match report_id {
-        1 if payload.len() == keyboard::KEYBOARD_REPORT_SIZE => {
-            keyboard::KeyboardReport::from_ble_bytes(payload).map(HidReport::Keyboard)
-        }
-        2 if (3..=mouse::MOUSE_REPORT_SIZE).contains(&payload.len()) => {
-            mouse::MouseReport::from_ble_bytes(payload).map(HidReport::Mouse)
-        }
-        3 if payload.len() == consumer::CONSUMER_REPORT_SIZE => {
-            consumer::ConsumerReport::from_ble_bytes(payload).map(HidReport::Consumer)
-        }
-        _ => None,
-    }
+    parse_by_kind(conventional_kind(report_id)?, payload, KindSource::Inferred)
 }
 
 fn infer_from_length(data: &[u8]) -> Option<HidReport> {
-    match data.len() {
-        8 => keyboard::KeyboardReport::from_ble_bytes(data).map(HidReport::Keyboard),
-        3..=5 => mouse::MouseReport::from_ble_bytes(data).map(HidReport::Mouse),
+    let kind = match data.len() {
+        keyboard::KEYBOARD_REPORT_SIZE => ReportKind::Keyboard,
+        mouse::BOOT_MOUSE_REPORT_SIZE..=mouse::MOUSE_REPORT_SIZE => ReportKind::Mouse,
         // `from_ble_bytes` accepts usage 0, so consumer releases (key-up) are
         // forwarded, and rejects usages above `MAX_CONSUMER_USAGE`.
-        2 => consumer::ConsumerReport::from_ble_bytes(data).map(HidReport::Consumer),
+        consumer::CONSUMER_REPORT_SIZE => ReportKind::Consumer,
         _ => {
             #[cfg(feature = "defmt")]
             defmt::warn!("Unknown HID report length: {}", data.len());
-            None
+            return None;
         }
-    }
+    };
+    parse_by_kind(kind, data, KindSource::Inferred)
 }

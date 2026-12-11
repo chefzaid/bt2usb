@@ -68,26 +68,36 @@ EOF
 done
 
 # `renode-test` is a Robot Framework harness needing Python deps. Debian/Ubuntu
-# ship a stripped python3 (no pip), so bootstrap a user pip first.
+# ship a stripped python3 (no pip), so bootstrap a user pip first when needed.
 echo "==> Python deps for renode-test"
-if ! python3 -m pip --version >/dev/null 2>&1; then
-    echo "    bootstrapping pip (get-pip.py, user) ..."
-    curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
-    python3 /tmp/get-pip.py --user --break-system-packages
-    rm -f /tmp/get-pip.py
-fi
+if python3 -c "import psutil, robot, yaml, RetryFailed, telnetlib3" >/dev/null 2>&1; then
+    echo "    Python deps already installed, skipping pip"
+else
+    if ! python3 -m pip --version >/dev/null 2>&1; then
+        echo "    bootstrapping pip (get-pip.py, user) ..."
+        get_pip="$(mktemp)"
+        trap 'rm -f "${get_pip}"' EXIT
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://bootstrap.pypa.io/get-pip.py -o "${get_pip}"
+        python3 "${get_pip}" --user --break-system-packages 2>/dev/null || python3 "${get_pip}" --user
+    fi
 
-# psutil from a prebuilt wheel (avoids needing a C toolchain); rest are pure-Python.
-python3 -m pip install --user --break-system-packages --only-binary=:all: "psutil>=5.9.8"
-python3 -m pip install --user --break-system-packages \
-    "robotframework==6.1" "pyyaml==6.0.*" "robotframework-retryfailed==0.2.0" "telnetlib3==2.0.*"
+    pip_flags=(--user)
+    if python3 -m pip help install 2>/dev/null | grep -q -- "--break-system-packages"; then
+        pip_flags+=(--break-system-packages)
+    fi
+
+    # psutil from a prebuilt wheel (avoids needing a C toolchain); rest are pure-Python.
+    python3 -m pip install "${pip_flags[@]}" --only-binary=:all: "psutil>=5.9.8"
+    python3 -m pip install "${pip_flags[@]}" \
+        "robotframework==6.1" "pyyaml==6.0.*" "robotframework-retryfailed==0.2.0" "telnetlib3==2.0.*"
+fi
 
 echo ""
 echo "==> done. Installed: ${EXTRACT_DIR}"
 if ! command -v renode >/dev/null 2>&1; then
     echo ""
     echo "NOTE: ${BIN_DIR} is not on your PATH. Add it, e.g.:"
-    echo "      echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc && source ~/.bashrc"
+    echo "      echo 'export PATH=\"${BIN_DIR}:\$PATH\"' >> ~/.bashrc && source ~/.bashrc"
 fi
 echo ""
 echo "Verify:  renode --version"

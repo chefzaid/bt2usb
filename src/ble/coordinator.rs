@@ -3,9 +3,9 @@
 //! This is the **functional core** of the BLE subsystem: it owns the
 //! connection-slot state machine and the decisions the coordinator makes in
 //! response to UI commands and slot-worker events. Those decisions are returned
-//! as data ([`Action`]s) which the async **imperative shell** in
-//! `ble::multi_conn` (firmware only) then executes (channel sends, flash
-//! writes).
+//! as data ([`Action`]s) which the async loop in `ble::coordinator_loop`
+//! executes through its imperative shell (`ble::multi_conn` in firmware,
+//! `sim_ble` in Renode).
 //!
 //! Because this module is free of SoftDevice / Embassy / USB types, it compiles
 //! and runs on the host and is exercised directly by unit tests (it is in the
@@ -111,15 +111,24 @@ pub struct DeviceInfo<A> {
     pub rssi: i8,
 }
 
+/// Lifecycle state of one connection slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotState {
+    Empty,
+    /// Reserved for an explicit user connection (may pair).
+    Connecting,
+    /// Reserved for a background reconnect (never pairs).
+    Retrying,
+    /// Established HID link.
+    Connected,
+}
+
 /// One connection slot.
 #[derive(Clone)]
-pub struct Slot<A> {
+struct Slot<A> {
     address: Option<A>,
     name: String<32>,
-    connected: bool,
-    connecting: bool,
-    /// The connecting slot is a background reconnect, which never pairs.
-    retrying: bool,
+    state: SlotState,
     /// The number of the attempt the slot's worker serves; 0 for a free slot.
     attempt: u32,
 }
@@ -129,15 +138,13 @@ impl<A> Slot<A> {
         Self {
             address: None,
             name: String::new(),
-            connected: false,
-            connecting: false,
-            retrying: false,
+            state: SlotState::Empty,
             attempt: 0,
         }
     }
 
     fn is_occupied(&self) -> bool {
-        self.connected || self.connecting
+        self.state != SlotState::Empty
     }
 }
 
@@ -183,7 +190,10 @@ impl<A: Clone + PartialEq> ConnManager<A> {
 
     /// Number of slots with an established (connected) link.
     pub fn active_count(&self) -> usize {
-        self.slots.iter().filter(|s| s.connected).count()
+        self.slots
+            .iter()
+            .filter(|s| s.state == SlotState::Connected)
+            .count()
     }
 
     /// Number of slots that are connected or mid-connect.
@@ -219,7 +229,7 @@ impl<A: Clone + PartialEq> ConnManager<A> {
     /// connection the user asked for. Returns the attempt's number.
     pub fn reserve_slot(&mut self, slot: usize, device: &DeviceInfo<A>) -> u32 {
         let attempt = self.next_attempt();
-        self.set_slot(slot, device, attempt, false, false);
+        self.set_slot(slot, device, attempt, SlotState::Connecting);
         attempt
     }
 
@@ -227,7 +237,7 @@ impl<A: Clone + PartialEq> ConnManager<A> {
     /// at power-up. Returns the attempt's number.
     pub fn reserve_retry(&mut self, slot: usize, device: &DeviceInfo<A>) -> u32 {
         let attempt = self.next_attempt();
-        self.set_slot(slot, device, attempt, false, true);
+        self.set_slot(slot, device, attempt, SlotState::Retrying);
         attempt
     }
 
@@ -239,25 +249,16 @@ impl<A: Clone + PartialEq> ConnManager<A> {
             0 => self.next_attempt(),
             attempt => attempt,
         };
-        self.set_slot(slot, device, attempt, true, false);
+        self.set_slot(slot, device, attempt, SlotState::Connected);
         attempt
     }
 
-    fn set_slot(
-        &mut self,
-        slot: usize,
-        device: &DeviceInfo<A>,
-        attempt: u32,
-        connected: bool,
-        retrying: bool,
-    ) {
+    fn set_slot(&mut self, slot: usize, device: &DeviceInfo<A>, attempt: u32, state: SlotState) {
         if let Some(entry) = self.slots.get_mut(slot) {
             *entry = Slot {
                 address: Some(device.address.clone()),
                 name: device.name.clone(),
-                connected,
-                connecting: !connected,
-                retrying,
+                state,
                 attempt,
             };
         }
@@ -273,14 +274,14 @@ impl<A: Clone + PartialEq> ConnManager<A> {
     /// Whether a slot is reconnecting a saved device in the background, at
     /// power-up or after its link dropped, and has no link up yet.
     pub fn is_reconnecting(&self) -> bool {
-        self.slots.iter().any(|s| s.retrying && !s.connected)
+        self.slots.iter().any(|s| s.state == SlotState::Retrying)
     }
 
     /// Names of all connected (not merely connecting) devices, in slot order.
     pub fn get_connected_names(&self) -> LinkNames {
         let mut names = Vec::new();
         for slot in &self.slots {
-            if slot.connected {
+            if slot.state == SlotState::Connected {
                 let _ = names.push(slot.name.clone());
             }
         }
@@ -346,15 +347,11 @@ pub enum Action<A> {
 pub fn plan_start_scan<A: Clone + PartialEq>(
     manager: &ConnManager<A>,
 ) -> Vec<Action<A>, MAX_CONNECTIONS> {
-    let mut actions = Vec::new();
     if manager.occupied_count() >= MAX_CONNECTIONS {
-        for slot in 0..MAX_CONNECTIONS {
-            if manager.is_slot_occupied(slot) {
-                let _ = actions.push(Action::DisconnectSlot(slot));
-            }
-        }
+        plan_disconnect(manager)
+    } else {
+        Vec::new()
     }
-    actions
 }
 
 /// Decide how to handle a connect request for `devices[index]`, reserving a
@@ -385,32 +382,36 @@ pub fn plan_connect<A: Clone + PartialEq>(
                 .is_some_and(|address| same_peer(address, &device.address))
     });
     if let Some((slot, held)) = held {
-        if held.connected {
-            // Selecting an established peer must finish the UI's Connecting
-            // state even though no new worker operation (or flash write) is
-            // necessary.
-            let _ = actions.push(Action::Emit(UiEvent::Connected(
-                manager.get_connected_names(),
-            )));
-        } else if held.retrying {
-            // A background reconnect reports nothing until it succeeds, which
-            // it never does for a peer that rejects the keys it holds, so
-            // waiting for it would leave the UI on Connecting for good. The
-            // selection becomes a connection the user asked for, which may
-            // pair and reports its failure. The worker keeps a link or an
-            // attempt already under way for the device, and goes back to the
-            // background reconnect if the connection fails while it still
-            // holds the device's keys.
-            let attempt = manager.reserve_slot(slot, device);
-            let _ = actions.push(Action::ConnectSlot {
-                slot,
-                device: device.clone(),
-                attempt,
-            });
+        match held.state {
+            SlotState::Connected => {
+                // Selecting an established peer must finish the UI's Connecting
+                // state even though no new worker operation (or flash write) is
+                // necessary.
+                let _ = actions.push(Action::Emit(UiEvent::Connected(
+                    manager.get_connected_names(),
+                )));
+            }
+            SlotState::Retrying => {
+                // A background reconnect reports nothing until it succeeds, which
+                // it never does for a peer that rejects the keys it holds, so
+                // waiting for it would leave the UI on Connecting for good. The
+                // selection becomes a connection the user asked for, which may
+                // pair and reports its failure. The worker keeps a link or an
+                // attempt already under way for the device, and goes back to the
+                // background reconnect if the connection fails while it still
+                // holds the device's keys.
+                let attempt = manager.reserve_slot(slot, device);
+                let _ = actions.push(Action::ConnectSlot {
+                    slot,
+                    device: device.clone(),
+                    attempt,
+                });
+            }
+            // A connection the user asked for still owns its slot and will
+            // publish its own success or error; never report it as established
+            // prematurely.
+            SlotState::Connecting | SlotState::Empty => {}
         }
-        // Otherwise a connection the user asked for still owns its slot and
-        // will publish its own success or error; never report it as
-        // established prematurely.
         return actions;
     }
 

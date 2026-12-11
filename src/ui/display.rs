@@ -37,9 +37,6 @@ const _: () = assert!(
     ssd1306::INIT.len() <= TWIM_COPY_BUFFER && ssd1306::FULL_WINDOW.len() <= TWIM_COPY_BUFFER
 );
 
-#[derive(Clone, Copy, Debug)]
-pub struct DisplayFault;
-
 #[derive(Clone, PartialEq, Eq)]
 struct Frame {
     state: UiState,
@@ -175,17 +172,12 @@ pub async fn finish_or_stop<F: core::future::Future>(operation: F) -> F::Output 
     }
 }
 
-/// Standalone initialization used by the on-board self-test. Errors are explicit.
+/// Standalone initialization used by the on-board self-test. Leaves the panel
+/// dark until [`draw_home`] flushes the first frame and lights it.
 #[allow(dead_code)] // used by the self-test binary
-pub async fn init<I2C: embedded_hal_async::i2c::I2c>(
-    i2c: I2C,
-) -> Result<Display<I2C>, DisplayFault> {
+pub async fn init<I2C: embedded_hal_async::i2c::I2c>(i2c: I2C) -> Result<Display<I2C>, I2C::Error> {
     let mut display = Display::new(i2c);
-    display.init().await.map_err(|_| DisplayFault)?;
-    display
-        .set_display_on(true)
-        .await
-        .map_err(|_| DisplayFault)?;
+    display.init().await?;
     Ok(display)
 }
 
@@ -206,70 +198,76 @@ fn draw_view<I2C: embedded_hal_async::i2c::I2c>(display: &mut Display<I2C>, stat
     }
 }
 
-/// Draw the boot Home screen, for the self-test's display stage.
+/// Draw the boot Home screen and light the panel, for the self-test's display stage.
 #[allow(dead_code)] // used by the self-test binary
 pub async fn draw_home<I2C: embedded_hal_async::i2c::I2c>(
     display: &mut Display<I2C>,
-) -> Result<(), DisplayFault> {
+) -> Result<(), I2C::Error> {
     draw_view(display, &UiState::new());
-    display.flush().await.map_err(|_| DisplayFault)
+    display.flush().await?;
+    display.set_display_on(true).await
 }
 
 async fn render<I2C: embedded_hal_async::i2c::I2c>(
     display: &mut Display<I2C>,
     frame: &Frame,
     initialize: bool,
-) -> Result<(), DisplayFault> {
+) -> Result<(), I2C::Error> {
     if initialize {
         // Configures the panel and clears its RAM while it is dark, so the
         // first frame below appears whole (power-up RAM is noise).
-        display.init().await.map_err(|_| DisplayFault)?;
+        display.init().await?;
     }
     if frame.powered_on {
         draw_view(display, &frame.state);
-        display.flush().await.map_err(|_| DisplayFault)?;
+        display.flush().await?;
     }
-    display
-        .set_display_on(frame.powered_on)
-        .await
-        .map_err(|_| DisplayFault)
+    display.set_display_on(frame.powered_on).await
 }
 
 /// Sole owner of TWIM0 and the OLED; main only publishes snapshots.
-pub async fn run<I2C: embedded_hal_async::i2c::I2c>(i2c: I2C) -> ! {
+pub async fn run<I2C: embedded_hal_async::i2c::I2c>(i2c: I2C) -> !
+where
+    I2C::Error: defmt::Format,
+{
     let mut display = Display::new(i2c);
-    let mut frame = FRAMES.wait().await;
+    let mut pending: Option<Frame> = Some(FRAMES.wait().await);
     let mut applied: Option<Frame> = None;
     let mut initialized = false;
     let mut recovery = Recovery::default();
     loop {
-        if recovery.ready(Instant::now().as_millis()) && applied.as_ref() != Some(&frame) {
-            match finish_or_stop(render(&mut display, &frame, !initialized)).await {
-                Ok(()) => {
-                    if !initialized {
-                        info!("OLED initialized/recovered");
+        if recovery.ready(Instant::now().as_millis()) {
+            if let Some(frame) = pending.take() {
+                if applied.as_ref() != Some(&frame) {
+                    match finish_or_stop(render(&mut display, &frame, !initialized)).await {
+                        Ok(()) => {
+                            if !initialized {
+                                info!("OLED initialized/recovered");
+                            }
+                            initialized = true;
+                            recovery.recovered();
+                            applied = Some(frame);
+                        }
+                        Err(err) => {
+                            initialized = false;
+                            applied = None;
+                            pending = Some(frame);
+                            let wait_ms = recovery.failed(Instant::now().as_millis());
+                            warn!(
+                                "OLED operation failed ({}); retry in {} ms (bridge remains active)",
+                                err, wait_ms
+                            );
+                        }
                     }
-                    initialized = true;
-                    recovery.recovered();
-                    applied = Some(frame.clone());
-                }
-                Err(_) => {
-                    initialized = false;
-                    applied = None;
-                    let wait_ms = recovery.failed(Instant::now().as_millis());
-                    warn!(
-                        "OLED operation failed; retry in {} ms (bridge remains active)",
-                        wait_ms
-                    );
                 }
             }
         }
         if initialized {
-            frame = FRAMES.wait().await;
+            pending = Some(FRAMES.wait().await);
         } else {
             let wait = Duration::from_millis(recovery.wait_ms(Instant::now().as_millis()));
             if let Either::First(next) = select(FRAMES.wait(), Timer::after(wait)).await {
-                frame = next;
+                pending = Some(next);
             }
         }
     }

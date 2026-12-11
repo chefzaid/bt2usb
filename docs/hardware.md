@@ -87,13 +87,13 @@ extension or USB-C/USB-A adapter may make the controls easier to reach.
 | Resource | Bridge (`bt2usb`) | Self-test | Simulation (`bt2usb-sim`) |
 | --- | --- | --- | --- |
 | P0.11, P0.12, P0.24 | Buttons, GPIO input with pull-up | Same, with an idle-level check | Same, driven by Renode |
-| P0.26, P0.27 | TWIM0 SDA, SCL | Same | Not used |
+| P0.26, P0.27 | TWIM0 SDA, SCL | Same | Same (modelled TWIM0 + SSD1306) |
 | P0.13 | Status LED, active low ([Status LED](#status-led)) | Lit for the whole run | Not used |
 | P0.06, P0.08 | Not used | Not used | UARTE0 TX and RX for the log |
 | P0.18 | Pin reset, set in UICR by `embassy_nrf::init` | Same | Same `init` code; Renode's UICR handling not checked |
 | P0.09, P0.10 | NFC antenna pins; UICR `NFCPINS` left in NFC mode | Same | Same `init` code; not used |
 | USBD | Composite HID device | Same device, one idle mouse report | Not used |
-| TWISPI0 (TWIM0) | OLED | OLED probe and Home screen | Not used |
+| TWISPI0 (TWIM0) | OLED | OLED probe and Home screen | Modelled OLED ([ADR 0024](adr/0024-renode-oled-models.md)) |
 | GPIOTE | Async button edges | Async button waits | Async button edges |
 | RTC1 | `embassy-time` driver (`time-driver-rtc1`) | Same | Same |
 | Internal flash pages 240–243 | Pairing store | Scratch record, then removed | Not used |
@@ -107,7 +107,8 @@ specification before claiming any further peripheral, timer or PPI resource.
 
 P0.18, P0.09 and P0.10 are not free GPIOs. The bridge and the self-test pass
 `embassy_nrf::init` its default configuration with only the interrupt
-priorities changed, and [Cargo.toml](../Cargo.toml) enables neither the
+priorities and `dcdc.reg0_voltage` (`3.3 V`) set ([sd_setup.rs](../src/sd_setup.rs)),
+and [Cargo.toml](../Cargo.toml) enables neither the
 `reset-pin-as-gpio` nor the `nfc-pins-as-gpio` feature of `embassy-nrf`. On
 every boot `init` therefore makes sure UICR `PSELRESET` selects P0.18 as the
 pin reset and `NFCPINS` keeps P0.09 and P0.10 in NFC mode. On chips with build
@@ -133,10 +134,10 @@ defaults.
 | Property | Value | Source |
 | --- | --- | --- |
 | Electrical | Active-low; pressed connects the pin to GND | [ui/buttons.rs](../src/ui/buttons.rs) |
-| Pull | nRF52840 internal pull-up (`Pull::Up`); no external resistor | `button_task` |
+| Pull | nRF52840 internal pull-up (`Pull::Up`); no external resistor | `ui::buttons::task` |
 | Debounce | 50 ms (`BUTTON_DEBOUNCE_MS`) on press and on release | [config.rs](../src/config.rs) |
-| Events | One `ButtonEvent` per press; no auto-repeat or long press | `button_task` |
-| Queue | `BUTTON_CHANNEL`, capacity 4; the task waits when it is full | [main.rs](../src/main.rs) |
+| Events | One `ButtonEvent` per press; no auto-repeat or long press | `ui::buttons::task` |
+| Queue | `CHANNEL` in [ui/buttons.rs](../src/ui/buttons.rs), capacity 4; the task waits when it is full | [ui/buttons.rs](../src/ui/buttons.rs) |
 
 Each button has its own task. It waits for a low level, waits 50 ms, and sends
 the event only if the pin is still low. It then waits for a high level that is
@@ -181,7 +182,7 @@ drive it.
 | --- | --- | --- |
 | Controller and size | SSD1306, 128×64, mounted with segment remap and the remapped COM scan (`0xA1`, `0xC8`), so RAM column 0, row 0 is the top left; driven by the in-tree driver ([ADR 0030](adr/0030-in-tree-ssd1306-driver.md)) | [ui/ssd1306.rs](../src/ui/ssd1306.rs) |
 | Bus | TWIM0 (`TWISPI0`), SDA P0.26, SCL P0.27; `display::new_twim` sets it up for the bridge, the self-test, and the simulation | [main.rs](../src/main.rs), [ui/display.rs](../src/ui/display.rs) |
-| I2C address | `0x3C` (`ssd1306::ADDRESS`, SA0 low); the self-test probes the same `OLED_ADDR` | [ui/ssd1306.rs](../src/ui/ssd1306.rs), [selftest.rs](../src/selftest.rs) |
+| I2C address | `0x3C` (`ssd1306::ADDRESS`, SA0 low); the self-test probes the same constant | [ui/ssd1306.rs](../src/ui/ssd1306.rs), [selftest.rs](../src/selftest.rs) |
 | Bus frequency | 100 kHz, the `embassy-nrf` 0.7 `twim::Config` default, which `new_twim` leaves; a full frame (one 1,025-byte write after the 7-byte window) takes about 93 ms, and a render that initializes the panel sends two, about 0.19 s | [ui/display.rs](../src/ui/display.rs), [ui/ssd1306.rs](../src/ui/ssd1306.rs) |
 | Pull-ups | Internal SDA and SCL pull-ups enabled (about 13 kΩ per the source comment); harmless alongside module pull-ups | [ui/display.rs](../src/ui/display.rs) |
 | Transmit scratch buffer | 64 bytes in RAM, needed for the driver's flash-resident command streams (26 and 7 bytes, checked at compile time); the frame goes out in place from RAM | [ui/display.rs](../src/ui/display.rs) |
@@ -201,11 +202,12 @@ log then repeats `"OLED I2C error: STOP not complete; requesting again"`, or
 shows `"OLED I2C stalled; requesting STOP, display task degraded until DMA completes"`
 after the 500 ms deadline. Normal recovery logs `"OLED initialized/recovered"`;
 a failed attempt logs
-`"OLED operation failed; retry in {} ms (bridge remains active)"`.
+`"OLED operation failed ({}); retry in {} ms (bridge remains active)"`.
 
-For a module at `0x3D`, change `ssd1306::ADDRESS` in `ui/ssd1306.rs` and
-`OLED_ADDR` in `selftest.rs`. The self-test's first write is the command stream
-`[0x00, 0xAE]` (display off), which a missing panel NACKs.
+For a module at `0x3D`, change `ssd1306::ADDRESS` in `ui/ssd1306.rs` (both the
+bridge and the self-test read it). The self-test's first write is
+`ssd1306::display_on_command(false)` (`[0x00, 0xAE]`, display off), which a
+missing panel NACKs.
 
 ## USB Connection
 
@@ -214,7 +216,7 @@ For a module at `0x3D`, change `ssd1306::ADDRESS` in `ui/ssd1306.rs` and
 | Connector | The nRF USB port (J3 on the DK), not the debugger port | [first flash](first-flash.md) |
 | VBUS detection | Software detector fed by SoftDevice USB power events | [sd_setup.rs](../src/sd_setup.rs), [main.rs](../src/main.rs) |
 | Boot state | Read from the SoftDevice's USB regulator status: bit 0 VBUS detected, bit 1 output ready (`"USB power: vbus={} ready={}"`) | `enable_usb_power_events` |
-| Fallback | If the events cannot be enabled, VBUS is assumed present (`"failed to enable USB power events; assuming VBUS present"`); if the regulator status cannot be read, VBUS is also assumed present, without a log line | `enable_usb_power_events` |
+| Fallback | If the events cannot be enabled, VBUS is assumed present (`"failed to enable USB power events; assuming VBUS present"`); if the regulator status cannot be read, VBUS is also assumed present (`"failed to read USB power status; assuming VBUS present"`) | `enable_usb_power_events` |
 | Identity and descriptors | VID/PID, strings, serial, interfaces | [data model](data-model.md#usb-device-identity) |
 
 The SoftDevice owns the POWER peripheral, so the application cannot use the
@@ -237,7 +239,7 @@ and to stay connected rather than sleep
 | CPU idle | The Embassy executor waits for events between tasks | [power.rs](../src/power.rs) |
 | BLE timing | 7.5–15 ms connection interval, latency 0, in every power state | [config.rs](../src/config.rs) |
 | Power states | `Active`; `Idle` after 60 s without activity; `LowPower` while USB is suspended, or after 120 s without activity and with no BLE link | [power_logic.rs](../src/power_logic.rs), `IDLE_TIMEOUT_SECS` in [power.rs](../src/power.rs) |
-| What the states change | Only whether the OLED is on; `LowPower` turns it off | `PowerManager::display_on` |
+| What the states change | USB suspend turns the OLED off (`PowerManager::display_on`); idle auto-off is governed by `SCREEN_AUTO_OFF_ENABLED` and `SCREEN_AUTO_OFF_TIMEOUT_SECS` | `PowerManager::display_on` |
 | OLED auto-off | After 120 s without activity (the sources are listed below) | `SCREEN_AUTO_OFF_TIMEOUT_SECS` |
 | Declared USB power | 100 mA in the configuration descriptor | [usb/hid_device.rs](../src/usb/hid_device.rs) |
 | Supply regulators | The internal LDOs, no DC/DC converter; UICR `REGOUT0` set to 3.3 V (`reg0_voltage`), which only a board in high-voltage mode uses | `main` in [main.rs](../src/main.rs) and [selftest.rs](../src/selftest.rs) |

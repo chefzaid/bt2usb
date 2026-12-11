@@ -13,11 +13,11 @@ use crate::ble::reconnect::{self, owner_of, ReconnectTable, Recorded, ScanDuty};
 use crate::ble::scan_list::{merge_advertisement, strongest_first};
 use crate::ble::{BleErrorTag, BleEvent, DiscoveredDevice};
 use crate::config::{
-    BLE_FAILED_RECONNECT_HOLDOFF_MS, BLE_FAST_RECONNECT_SECS, BLE_FAST_SCAN_INTERVAL,
-    BLE_FAST_SCAN_WINDOW, BLE_MAX_DISCOVERED, BLE_RECONNECT_SIGHTING_TTL_MS,
-    BLE_SCAN_DURATION_SECS,
+    BLE_CONNECT_TIMEOUT_SECS, BLE_FAILED_RECONNECT_HOLDOFF_MS, BLE_FAST_RECONNECT_SECS,
+    BLE_FAST_SCAN_INTERVAL, BLE_FAST_SCAN_WINDOW, BLE_MAX_DISCOVERED,
+    BLE_RECONNECT_SIGHTING_TTL_MS, BLE_SCAN_DURATION_SECS,
 };
-use defmt::info;
+use defmt::{info, warn};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::channel::Sender;
@@ -158,23 +158,15 @@ pub async fn find_saved_peer(sd: &Softdevice, slot: usize) -> Option<Address> {
             Recorded::NotRegistered => None,
         }
     });
-    let owner = with_timeout(
-        Duration::from_secs(crate::config::BLE_CONNECT_TIMEOUT_SECS as u64),
-        scan,
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let owner = with_timeout(Duration::from_secs(BLE_CONNECT_TIMEOUT_SECS as u64), scan)
+        .await
+        .ok()?
+        .ok()?;
     if owner != slot {
         info!("slot {} scan found slot {}'s device", slot, owner);
         return None;
     }
     update(slot, |table, now| table.take_sighting(slot, now))
-}
-
-/// Result of a single scan pass.
-pub struct ScanResult {
-    pub devices: Vec<DiscoveredDevice, BLE_MAX_DISCOVERED>,
 }
 
 /// Run a BLE scan for `BLE_SCAN_DURATION_SECS` seconds.
@@ -188,7 +180,7 @@ pub struct ScanResult {
 pub async fn scan(
     sd: &Softdevice,
     event_tx: &Sender<'_, CriticalSectionRawMutex, BleEvent, 8>,
-) -> Result<ScanResult, BleErrorTag> {
+) -> Result<Vec<DiscoveredDevice, BLE_MAX_DISCOVERED>, BleErrorTag> {
     // Publish UI state before acquiring the radio lock: a full UI channel
     // must not prevent another slot's radio procedure from making progress.
     event_tx.send(BleEvent::ScanStarted).await;
@@ -211,18 +203,27 @@ pub async fn scan(
     // The SoftDevice scan callback receives each advertisement.
     // We use a closure that captures our state.
     let scan_fut = central::scan(sd, &config, |params| {
-        // SAFETY: the SoftDevice guarantees `p_data`/`len` describe the report,
-        // valid for the duration of this callback; `data` does not outlive it
-        // (`merge_advertisement` copies what it keeps).
-        let data =
-            unsafe { core::slice::from_raw_parts(params.data.p_data, params.data.len as usize) };
-
         // Check if we've exceeded our time budget.
         if embassy_time::Instant::now() > deadline {
             return Some(()); // Signal scan to stop
         }
 
-        let address = nrf_softdevice::ble::Address::from_raw(params.peer_addr);
+        // Non-connectable beacons cannot be paired; scan responses may still
+        // carry the local name of a connectable peer already in the list.
+        if params.type_.connectable() == 0 && params.type_.scan_response() == 0 {
+            return None;
+        }
+
+        let data = if params.data.p_data.is_null() {
+            &[]
+        } else {
+            // SAFETY: the SoftDevice guarantees a non-null `p_data` and `len`
+            // describe the report for the duration of this callback; `data`
+            // does not outlive it (`merge_advertisement` copies what it keeps).
+            unsafe { core::slice::from_raw_parts(params.data.p_data, params.data.len as usize) }
+        };
+
+        let address = Address::from_raw(params.peer_addr);
         // Merge name-only scan responses by peer address; buffer events because
         // this synchronous SoftDevice callback cannot await UI backpressure.
         merge_advertisement(&mut found, address, params.rssi, data);
@@ -246,7 +247,7 @@ pub async fn scan(
         Ok(Ok(())) => {}
         // SoftDevice reported a scan error.
         Ok(Err(_e)) => {
-            defmt::warn!("BLE scan ended with error");
+            warn!("BLE scan ended with error");
             event_tx
                 .send(BleEvent::Error(BleErrorTag::ScanFailed))
                 .await;
@@ -267,5 +268,5 @@ pub async fn scan(
 
     info!("BLE scan complete - {} devices found", found.len());
 
-    Ok(ScanResult { devices: found })
+    Ok(found)
 }

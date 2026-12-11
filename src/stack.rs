@@ -24,6 +24,7 @@ use crate::stack_logic::{
 use core::sync::atomic::{AtomicU32, Ordering};
 use cortex_m::peripheral::{mpu, MPU, SCB};
 
+#[cfg(not(feature = "sim"))]
 const PAINT: u32 = 0xCCCC_CCCC;
 
 extern "C" {
@@ -47,6 +48,7 @@ pub fn guard() -> Option<StackGuard> {
 /// `(used, total)` stack bytes above the guard: the deepest usage seen since
 /// reset and the size of the stack the guard leaves. Never reads the guard,
 /// which faults while it is on.
+#[cfg(not(feature = "sim"))]
 pub fn high_water() -> (usize, usize) {
     let (bottom, top) = bounds();
     let bottom = guard().map_or(bottom, |guard| guard.top()).min(top) as usize;
@@ -245,79 +247,23 @@ core::arch::global_asm!(
 
 #[cfg(not(feature = "sim"))]
 fn report_overflow(record: &OverflowRecord) {
-    let OverflowRecord {
-        stack_pointer,
-        guard_base,
-        guard_top,
-        pc,
-    } = *record;
-    match pc {
-        Some(pc) => defmt::error!(
-            "stack overflow: stack pointer {=u32:#010x}, guard {=u32:#010x}..{=u32:#010x}, PC {=u32:#010x}",
-            stack_pointer,
-            guard_base,
-            guard_top,
-            pc
-        ),
-        None => defmt::error!(
-            "stack overflow: stack pointer {=u32:#010x}, guard {=u32:#010x}..{=u32:#010x}, PC not stacked",
-            stack_pointer,
-            guard_base,
-            guard_top
-        ),
-    }
+    defmt::error!("{}", record);
 }
 
 /// [`take_previous_overflow`], logging a record the previous boot left.
 #[cfg(not(feature = "sim"))]
 pub fn log_previous_overflow() {
-    let Some(OverflowRecord {
-        stack_pointer,
-        guard_base,
-        guard_top,
-        pc,
-    }) = take_previous_overflow()
-    else {
-        return;
-    };
-    match pc {
-        Some(pc) => defmt::warn!(
-            "previous boot: stack overflow: stack pointer {=u32:#010x}, guard {=u32:#010x}..{=u32:#010x}, PC {=u32:#010x}",
-            stack_pointer,
-            guard_base,
-            guard_top,
-            pc
-        ),
-        None => defmt::warn!(
-            "previous boot: stack overflow: stack pointer {=u32:#010x}, guard {=u32:#010x}..{=u32:#010x}, PC not stacked",
-            stack_pointer,
-            guard_base,
-            guard_top
-        ),
+    if let Some(record) = take_previous_overflow() {
+        defmt::warn!("previous boot: {}", record);
     }
-}
-
-/// Write the overflow line, `stack overflow: ...` without a line ending, as
-/// the simulation prints it.
-#[cfg(feature = "sim")]
-pub fn describe_overflow(record: &OverflowRecord, line: &mut impl core::fmt::Write) {
-    let _ = write!(
-        line,
-        "stack overflow: stack pointer {:#010x}, guard {:#010x}..{:#010x}, ",
-        record.stack_pointer, record.guard_base, record.guard_top
-    );
-    let _ = match record.pc {
-        Some(pc) => write!(line, "PC {:#010x}", pc),
-        None => write!(line, "PC not stacked"),
-    };
 }
 
 /// The simulation reads its log from UART0, so the report is written there
 /// directly: the UART driver's task will never run again.
 #[cfg(feature = "sim")]
 fn report_overflow(record: &OverflowRecord) {
+    use core::fmt::Write as _;
     let mut line = heapless::String::<128>::new();
-    describe_overflow(record, &mut line);
-    let _ = line.push_str("\r\n");
+    let _ = write!(line, "{}\r\n", record);
     crate::uart_write_blocking(line.as_bytes());
 }

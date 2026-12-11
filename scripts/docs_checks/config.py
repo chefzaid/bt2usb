@@ -44,6 +44,7 @@ INLINE_BEFORE = re.compile(
 
 def evaluate(expression: str, known: dict[str, object]) -> object:
     """Evaluate a constant expression from config.rs."""
+    expression = re.sub(r"//[^\n]*", "", expression)
     expression = re.sub(r"\bas\s+[a-z0-9]+\b", "", expression)
     expression = re.sub(r"\btrue\b", "True", re.sub(r"\bfalse\b", "False", expression))
     tree = ast.parse(expression.strip(), mode="eval")
@@ -78,7 +79,7 @@ def config_constants(root: Path) -> dict[str, tuple[object, int]]:
     source = (root / "src/config.rs").read_text(encoding="utf-8")
     constants: dict[str, tuple[object, int]] = {}
     values: dict[str, object] = {}
-    pattern = re.compile(r"pub const (\w+)\s*:\s*[^=]+?=\s*(.+?);", re.DOTALL)
+    pattern = re.compile(r"^pub const (\w+)\s*:\s*[^=]+?=\s*(.+?);", re.DOTALL | re.MULTILINE)
     for match in pattern.finditer(source):
         name, expression = match.groups()
         result = evaluate(expression, values)
@@ -157,6 +158,9 @@ def check(root: Path, docs: dict[str, Document]) -> list[Finding]:
             )
         )
     for line, cells in rows:
+        if doc_skipped := defaults.skipped(line):
+            _ = doc_skipped
+            continue
         names = expand_names(cells[0])
         values = [part.strip() for part in cells[1].split(" / ")] if len(cells) > 1 else []
         listed.update(names)

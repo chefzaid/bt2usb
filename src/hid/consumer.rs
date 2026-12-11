@@ -91,7 +91,6 @@ pub struct ConsumerReport {
 
 impl ConsumerReport {
     /// Create an empty (no keys pressed) report.
-    #[cfg(test)]
     pub const fn empty() -> Self {
         Self { usage: 0 }
     }

@@ -32,7 +32,7 @@ pub trait HostLeds {
 /// the caller drops it when the link ends. `write` sends one state to the
 /// keyboard; a failed write is the caller's to log, and the next change is
 /// written regardless.
-pub async fn forward_host_leds<H, W, F>(host: &mut H, mut write: W)
+pub async fn forward_host_leds<H, W, F>(host: &mut H, mut write: W) -> !
 where
     H: HostLeds,
     W: FnMut(KeyboardLeds) -> F,

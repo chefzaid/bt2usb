@@ -11,8 +11,10 @@ attached.
 The device has no network connection and sends no telemetry. Everything an
 operator can observe comes from four places: `defmt` logs over RTT through a
 debug probe, the OLED, the USB host's view of the device, and the self-test
-image. There is no watchdog and no recorded reset cause, so a hung or panicked
-unit stays down until it is reset or power-cycled.
+image. Boot logs and the Bridge info screen decode `POWER.RESETREAS` and any
+previous-boot stack overflow record kept in `.uninit` RAM, though there is no
+watchdog, so a hung or panicked unit stays down until it is reset or
+power-cycled.
 
 Behavior described here is implemented in the source and, where noted, covered
 by host tests or the Renode scenario. Unless a step says otherwise it is not a
@@ -108,7 +110,7 @@ The self-test image ([selftest.rs](../src/selftest.rs)) logs
 `==== bt2usb self-test ====`, one `[PASS] {stage}: {detail}`,
 `[FAIL] {stage}: {detail}`, or `[SKIP] {stage}: {detail}` line per stage, and
 finally `==== self-test done: {} passed, {} failed, {} skipped ====`. Stages are
-`softdevice`, `flash`, `usb enumeration`, `usb hid report`, `oled i2c`,
+`softdevice`, `hfxo`, `flash`, `usb enumeration`, `usb hid report`, `oled i2c`,
 `oled render`, one per button, `ble scan`, `stack`, and `stack guard`. After
 the summary it offers an optional deliberate stack overflow: holding SELECT
 within 10 s ends the run with a `stack overflow: ...` line. It replaces the
@@ -178,7 +180,8 @@ UI and isolated OLED tasks started
   powered yet; enumeration starts when it is plugged in.
 - If the SoftDevice USB power events cannot be enabled, the `USB power` line is
   replaced by `failed to enable USB power events; assuming VBUS present`. If
-  only the regulator status read fails, the line is simply missing; in both
+  only the regulator status read fails, it logs
+  `failed to read USB power status; assuming VBUS present`; in both
   cases [sd_setup.rs](../src/sd_setup.rs) assumes VBUS is present.
 - On the first boot after UICR was erased, `bt2usb firmware starting` can
   appear twice: `embassy_nrf::init` writes the reset-pin and regulator-voltage

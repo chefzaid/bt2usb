@@ -279,6 +279,7 @@ impl Bus {
                 SlotCommand::Disconnect => {
                     slog!(console, "  slot {}: Disconnect", slot);
                     worker.device = None;
+                    worker.linked = false;
                     SlotEvent::Disconnected {
                         slot,
                         attempt: worker.attempt,
@@ -287,6 +288,7 @@ impl Bus {
                 SlotCommand::Quiesce(token) => {
                     slog!(console, "  slot {}: Quiesce token {}", slot, token);
                     worker.device = None;
+                    worker.linked = false;
                     SlotEvent::Quiesced { slot, token }
                 }
             }
@@ -355,6 +357,10 @@ impl CoordinatorIo for SimIo<'_> {
 
     async fn slot_event(&mut self) -> SlotEvent<SimAddr> {
         self.bus.slot_events.receive().await
+    }
+
+    fn try_slot_event(&mut self) -> Option<SlotEvent<SimAddr>> {
+        self.bus.slot_events.try_receive().ok()
     }
 
     async fn emit(&mut self, event: Event<SimAddr>) {

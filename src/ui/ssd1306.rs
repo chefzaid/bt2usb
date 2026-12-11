@@ -117,16 +117,25 @@ impl Framebuffer {
         }
     }
 
-    /// Turn the pixel at (`x`, `y`) on or off, (0, 0) being the top left as
-    /// the module is mounted. Coordinates off the panel are ignored, as
-    /// `embedded-graphics` expects of a draw target.
-    pub fn set_pixel(&mut self, x: u32, y: u32, on: bool) {
+    /// Byte index in `self.transfer` and bit mask for pixel (`x`, `y`), or
+    /// `None` if off the panel.
+    fn pixel_index(x: u32, y: u32) -> Option<(usize, u8)> {
         if x >= WIDTH || y >= HEIGHT {
-            return;
+            return None;
         }
         // Lossless: x < 128 and y < 64.
         let index = 1 + (y as usize / 8) * WIDTH as usize + x as usize;
         let mask = 1u8 << (y % 8);
+        Some((index, mask))
+    }
+
+    /// Turn the pixel at (`x`, `y`) on or off, (0, 0) being the top left as
+    /// the module is mounted. Coordinates off the panel are ignored, as
+    /// `embedded-graphics` expects of a draw target.
+    pub fn set_pixel(&mut self, x: u32, y: u32, on: bool) {
+        let Some((index, mask)) = Self::pixel_index(x, y) else {
+            return;
+        };
         if let Some(byte) = self.transfer.get_mut(index) {
             if on {
                 *byte |= mask;
@@ -139,13 +148,12 @@ impl Framebuffer {
     /// Whether the pixel at (`x`, `y`) is on; false off the panel.
     #[cfg(test)]
     pub fn pixel(&self, x: u32, y: u32) -> bool {
-        if x >= WIDTH || y >= HEIGHT {
+        let Some((index, mask)) = Self::pixel_index(x, y) else {
             return false;
-        }
-        let index = 1 + (y as usize / 8) * WIDTH as usize + x as usize;
+        };
         self.transfer
             .get(index)
-            .is_some_and(|byte| byte & (1 << (y % 8)) != 0)
+            .is_some_and(|byte| byte & mask != 0)
     }
 
     /// The display RAM image, without the control byte.

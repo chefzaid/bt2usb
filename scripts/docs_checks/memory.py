@@ -26,11 +26,14 @@ def linker_regions(path: Path) -> dict[str, tuple[int, int]]:
     return regions
 
 
-def memory_layout(root: Path) -> dict[str, tuple[int, int]]:
+def memory_layout(
+    root: Path, constants: dict[str, object] | None = None
+) -> dict[str, tuple[int, int]]:
     """Documented region labels and the range each must show."""
     sd = linker_regions(root / "memory_sd.x")
     sim = linker_regions(root / "memory_sim.x")
-    constants = {name: value for name, (value, _) in config_constants(root).items()}
+    if constants is None:
+        constants = {name: value for name, (value, _) in config_constants(root).items()}
     storage = (int(constants["STORAGE_FLASH_START"]), int(constants["STORAGE_FLASH_END"]))
     flash_end = sim["FLASH"][1]
     ram_base = sim["RAM"][0]
@@ -51,8 +54,8 @@ def memory_layout(root: Path) -> dict[str, tuple[int, int]]:
 
 def check(root: Path, docs: dict[str, Document]) -> list[Finding]:
     findings: list[Finding] = []
-    layout = memory_layout(root)
     constants = {name: value for name, (value, _) in config_constants(root).items()}
+    layout = memory_layout(root, constants)
     first_page = int(constants["STORAGE_FLASH_PAGE_START"])
     last_page = first_page + int(constants["STORAGE_FLASH_PAGE_COUNT"]) - 1
     page_size = int(constants["FLASH_PAGE_SIZE"])

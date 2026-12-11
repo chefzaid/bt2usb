@@ -421,3 +421,39 @@ fn forget_and_reset_publish_only_after_the_save_succeeds() {
     assert_eq!(addresses(&list), [identity(2)]);
     assert!(list.bonds().next().is_none());
 }
+
+#[test]
+fn unbonded_rpa_update_keeps_existing_bonded_identity() {
+    let mut list = DeviceList::new();
+    list.add(bonded(1, 0, "Keyboard"), &resolve);
+    list.mark_saved();
+
+    // A later reconnect with an ephemeral RPA resolving to the existing bond
+    // must keep the stable identity address and not mark the store dirty.
+    let outcome = list.add(device(private_address(1, 7), "Keyboard"), &resolve);
+    assert_eq!(outcome, AddOutcome::Unchanged);
+    assert_eq!(addresses(&list), [identity(1)]);
+    assert!(list.without(identity(1)).is_ok());
+}
+
+#[test]
+fn adding_a_bond_collapses_all_matching_rpa_and_old_bond_duplicates() {
+    let mut list = DeviceList::new();
+    list.add(device(private_address(1, 1), "Keychron"), &resolve);
+    list.add(device(private_address(1, 2), "Keychron"), &resolve);
+    list.add(bonded(1, 0, "Keychron"), &resolve);
+    assert_eq!(list.len(), 1);
+    assert_eq!(addresses(&list), [identity(1)]);
+
+    // Also when an unbonded RPA precedes an older entry for the same peer.
+    let mut list2 = DeviceList::new();
+    list2.add(device(private_address(2, 1), "Mouse"), &resolve);
+    list2.add(device(identity(2), "Mouse"), &resolve);
+    list2.add(bonded(2, 1, "Mouse"), &resolve);
+    assert_eq!(list2.len(), 1);
+    assert_eq!(addresses(&list2), [identity(2)]);
+    let mut rebond = bonded(2, 2, "Mouse");
+    rebond.bond = Some(bond(2, 0x88));
+    assert_eq!(list2.add(rebond, &resolve), AddOutcome::BondReplaced);
+    assert_eq!(list2.len(), 1);
+}

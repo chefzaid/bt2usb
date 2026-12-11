@@ -15,6 +15,12 @@
 
 /// Mouse report size in bytes.
 pub const MOUSE_REPORT_SIZE: usize = 5;
+/// Boot-protocol mouse report size in bytes (buttons, X, Y).
+pub const BOOT_MOUSE_REPORT_SIZE: usize = 3;
+/// Bitmask of the five supported report-protocol mouse buttons.
+pub const MOUSE_BUTTON_MASK: u8 = 0x1F;
+/// Bitmask of the three boot-protocol mouse buttons.
+pub const BOOT_MOUSE_BUTTON_MASK: u8 = 0x07;
 
 /// USB HID mouse report: 5 buttons, relative X/Y, vertical wheel, horizontal pan.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -34,7 +40,6 @@ pub struct MouseReport {
 
 impl MouseReport {
     /// Create an idle (no movement, no buttons) report.
-    #[cfg(test)]
     pub const fn empty() -> Self {
         Self {
             buttons: 0,
@@ -56,7 +61,7 @@ impl MouseReport {
             return None;
         };
         Some(Self {
-            buttons: buttons & 0x1F,
+            buttons: buttons & MOUSE_BUTTON_MASK,
             x: x as i8,
             y: y as i8,
             wheel: data.get(3).map_or(0, |&wheel| wheel as i8),
@@ -64,14 +69,14 @@ impl MouseReport {
         })
     }
 
-    /// Serialise into a byte slice for USB HID transmission.
-    /// Returns the number of bytes written (always 5).
+    /// Serialize into a byte slice for USB HID transmission.
+    /// Returns the number of bytes written (5, or 0 if `buf` is too small).
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
         let Some(out) = buf.first_chunk_mut::<MOUSE_REPORT_SIZE>() else {
             return 0;
         };
         *out = [
-            self.buttons & 0x1F,
+            self.buttons & MOUSE_BUTTON_MASK,
             self.x as u8,
             self.y as u8,
             self.wheel as u8,
@@ -83,15 +88,15 @@ impl MouseReport {
     /// Serialize the three-byte, three-button boot-mouse report requested by
     /// a BIOS/boot host through SET_PROTOCOL.
     pub fn serialize_boot(&self, buf: &mut [u8]) -> usize {
-        let Some(out) = buf.first_chunk_mut::<3>() else {
+        let Some(out) = buf.first_chunk_mut::<BOOT_MOUSE_REPORT_SIZE>() else {
             return 0;
         };
         *out = [
-            self.buttons & 0x07,
+            self.buttons & BOOT_MOUSE_BUTTON_MASK,
             self.x.max(-127) as u8,
             self.y.max(-127) as u8,
         ];
-        3
+        BOOT_MOUSE_REPORT_SIZE
     }
 
     /// Combine an older pending report with a `newer` one into a single report,

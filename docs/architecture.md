@@ -111,7 +111,9 @@ and TWIM and SSD1306 models ([ADR 0024](adr/0024-renode-oled-models.md)).
 | [ui/layout.rs](../src/ui/layout.rs) | Pure core | Each screen's text lines and their baselines on the 128×64 panel |
 | [ui/ssd1306.rs](../src/ui/ssd1306.rs) | Pure core | SSD1306 driver: the configuration and window command bytes, the framebuffer and its pixel layout, and the async init, flush, and on/off writes over any `embedded-hal-async` I2C bus ([ADR 0030](adr/0030-in-tree-ssd1306-driver.md)) |
 | [ui/display.rs](../src/ui/display.rs) | Board shell | OLED task, TWIM0 setup, drawing the layout's lines into the driver's framebuffer, STOP-safe I2C wrapper |
-| [ui/buttons.rs](../src/ui/buttons.rs) | Board shell | Debounced GPIO button task |
+| [ui/buttons.rs](../src/ui/buttons.rs) | Board shell | Shared button channel and debounced GPIO button task (`pool_size = 3`) |
+| [ui/status_led.rs](../src/ui/status_led.rs) | Board shell | Status LED task (P0.13, active low) driven by `status_led_logic` |
+| [ui/status_led_logic.rs](../src/ui/status_led_logic.rs) | Pure core | Status LED pattern policy (Off on USB suspend, On when linked, Heartbeat otherwise) |
 
 ## Module Layers And Dependency Rules
 
@@ -122,8 +124,8 @@ module that imports a hardware crate stops `cargo test` from building.
 
 | Layer | Modules | Compiled into | Verified by |
 | --- | --- | --- | --- |
-| Pure core | `hid::*`, `ble::{adv_parser, bond_table, conn_params, coordinator, coordinator_loop, scan_list, reconnect, slot_loop, slot_policy, long_read, hid_gatt, management, messages, pnp_id}`, `diagnostics`, `stack_logic`, `power_logic`, `ui::{controller, ui_logic, input_logic, layout, display_logic}`, `storage::{codec, devices, framing, record}` | Host crate and each firmware binary that declares them | Host tests; the Renode scenario runs the UI, layout, coordinator loop, coordinator, management, and storage modules on the simulated target |
-| Board shell | `ble::{mod, multi_conn, slot_worker, slot_link, bonder, hid_client, device_info, scanner}`, `usb::{hid_device, host_requests}`, the `storage` shell, `power`, `sd_setup`, `stack`, `ui::{display, buttons}` | Firmware binaries only | Embedded build and Clippy; board self-test; hardware acceptance; the Renode scenario also runs `ui::{display, buttons}` on modelled peripherals |
+| Pure core | `hid::*`, `ble::{adv_parser, bond_table, conn_params, coordinator, coordinator_loop, scan_list, reconnect, slot_loop, slot_policy, long_read, hid_gatt, management, messages, pnp_id}`, `diagnostics`, `stack_logic`, `power_logic`, `ui::{controller, ui_logic, input_logic, layout, display_logic, ssd1306, status_led_logic}`, `storage::{codec, devices, framing, record}` | Host crate and each firmware binary that declares them | Host tests; the Renode scenario runs the UI, layout, SSD1306 driver, coordinator loop, coordinator, management, and storage modules on the simulated target |
+| Board shell | `ble::{mod, multi_conn, slot_worker, slot_link, bonder, hid_client, device_info, scanner}`, `usb::{hid_device, host_requests}`, the `storage` shell, `power`, `sd_setup`, `stack`, `ui::{display, buttons, status_led}` | Firmware binaries only | Embedded build and Clippy; board self-test; hardware acceptance; the Renode scenario also runs `ui::{display, buttons}` on modelled peripherals |
 | Entry points | `main.rs`, `selftest.rs`, `sim.rs` (with `sim_ble.rs`) | One binary each | Embedded or simulation build; Renode for `sim.rs` |
 | Constants | `config.rs` | Host crate, each firmware binary, and `build.rs` | Review; documented in [hardware](hardware.md#configuration-defaults); the linker checks the storage range |
 
@@ -154,6 +156,7 @@ flowchart TD
         PWR["power"]
         DSP["ui::display"]
         BTN["ui::buttons"]
+        LED["ui::status_led"]
         SDS["sd_setup"]
         STK["stack"]
     end
@@ -162,13 +165,14 @@ flowchart TD
         DG["diagnostics"]
         SL["stack_logic"]
         HID["hid modules"]
-        UIL["ui::controller, ui_logic, input_logic, display_logic"]
+        UIL["ui::controller, ui_logic, input_logic, display_logic, layout, ssd1306, status_led_logic"]
         PL["power_logic"]
         SF["storage::devices, codec, framing, record"]
     end
-    MAIN --> MC & SW & USB & DSP & BTN & PWR & SDS & STK & UIL & HID & DG
+    MAIN --> MC & SW & USB & DSP & BTN & LED & PWR & SDS & STK & UIL & HID & DG
     SELF --> USB & DSP & SDS & STK & BC & HID & DG
-    SIM --> BC & UIL & BTN & SF & STK & DG
+    SIM --> BC & UIL & DSP & BTN & SF & STK & DG
+    LED --> UIL
     STK --> SL
     MC --> BND & SC & ST & BC
     SW --> MC & BND & HC & SC & USB & BC & HID & DG

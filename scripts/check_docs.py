@@ -48,11 +48,15 @@ RUNNERS = {
 }
 
 
-def run(root: Path, only: tuple[str, ...] = CHECKS) -> list[Finding]:
-    docs = load_documents(root)
+def run(
+    root: Path,
+    only: tuple[str, ...] = CHECKS,
+    docs: dict[str, object] | None = None,
+) -> list[Finding]:
+    loaded = load_documents(root) if docs is None else docs
     findings: list[Finding] = []
     for name in only:
-        findings += RUNNERS[name](root, docs)
+        findings += RUNNERS[name](root, loaded)
     return sorted(set(findings), key=lambda f: (f.path, f.line, f.check, f.message))
 
 
@@ -61,10 +65,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--only", nargs="+", choices=CHECKS, default=list(CHECKS))
     args = parser.parse_args(argv)
-    findings = run(args.root, tuple(args.only))
+    loaded = load_documents(args.root)
+    findings = run(args.root, tuple(args.only), loaded)
     for finding in findings:
         print(finding)
-    docs = len(load_documents(args.root))
+    docs = len(loaded)
     if findings:
         print(
             f"{len(findings)} documentation finding(s) in {docs} Markdown files "

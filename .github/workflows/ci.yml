@@ -70,7 +70,7 @@ jobs:
         run: python -m unittest discover -s scripts -p "release*_test.py" -v
       - name: Test the documentation checker
         if: runner.os == 'Linux'
-        run: python -m unittest discover -s scripts -p "check_docs_test.py" -v
+        run: python -m unittest discover -s scripts -p "check_docs*_test.py" -v
       - name: Check documentation links, constants, memory map, and commands
         if: runner.os == 'Linux'
         run: python scripts/check_docs.py
@@ -266,7 +266,8 @@ jobs:
       - name: Stage the checked firmware and record build inputs
         run: |
           rustup component add llvm-tools
-          llvm_bin="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+          host_triple="$(rustc -vV | sed -n 's/^host: //p')"
+          llvm_bin="$(rustc --print sysroot)/lib/rustlib/${host_triple}/bin"
           python scripts/release.py stage \
             --build-dir target/thumbv7em-none-eabihf/release \
             --output "$RUNNER_TEMP/release-input" \

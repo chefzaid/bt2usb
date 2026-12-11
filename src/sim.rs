@@ -58,13 +58,11 @@ use panic_probe as _; // panic handler → defmt
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{select, select3, Either3};
-use embassy_nrf::gpio::AnyPin;
 use embassy_nrf::peripherals::UARTE0;
 use embassy_nrf::twim;
 use embassy_nrf::uarte::{self, Uarte};
-use embassy_nrf::{bind_interrupts, peripherals, Peri};
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::{Channel, TrySendError};
+use embassy_nrf::{bind_interrupts, peripherals};
+use embassy_sync::channel::TrySendError;
 use embassy_time::{Duration, Instant, Timer};
 use heapless::String;
 
@@ -78,28 +76,19 @@ bind_interrupts!(struct Irqs {
     TWISPI0 => twim::InterruptHandler<peripherals::TWISPI0>;
 });
 
-static BUTTON_CHANNEL: Channel<CriticalSectionRawMutex, ButtonEvent, 4> = Channel::new();
-
-/// The real button driver. Under Renode, presses come from edges injected on
-/// the simulated pins; they reach embassy-nrf's async edge wait through the
-/// pin SENSE → LATCH → GPIOTE PORT chain, which the stock Renode nRF52840 GPIO
-/// model lacks — hence the custom GPIO/GPIOTE models in
-/// `renode/nrf52840_sense_gpio.cs`.
-#[embassy_executor::task(pool_size = 3)]
-async fn button_task(pin: Peri<'static, AnyPin>, event: ButtonEvent) -> ! {
-    ui::buttons::button_task(pin, event, &BUTTON_CHANNEL.sender()).await
-}
-
 /// UART0, which Renode shows as the simulation's console. The UI loop and
 /// the coordinator loop both write to it, each line between their awaits.
 pub struct Console(RefCell<Uarte<'static, UARTE0>>);
 
 impl Console {
     /// Write one line. EasyDMA needs the source buffer in RAM, which a stack
-    /// `String` satisfies; a line longer than the buffer is cut short.
+    /// `String` satisfies; a line longer than 198 bytes is cut short while
+    /// always keeping its trailing `\r\n`.
     pub fn line(&self, args: core::fmt::Arguments<'_>) {
+        let mut body: String<198> = String::new();
+        let _ = body.write_fmt(args);
         let mut line: String<200> = String::new();
-        let _ = line.write_fmt(args);
+        let _ = line.push_str(&body);
         let _ = line.push_str("\r\n");
         if let Ok(mut uarte) = self.0.try_borrow_mut() {
             let _ = uarte.blocking_write(line.as_bytes());
@@ -114,6 +103,9 @@ impl Console {
 pub fn uart_write_blocking(bytes: &[u8]) {
     let mut buffer = [0u8; 128];
     let len = bytes.len().min(buffer.len());
+    if len == 0 {
+        return;
+    }
     let (Some(target), Some(source)) = (buffer.get_mut(..len), bytes.get(..len)) else {
         return;
     };
@@ -220,8 +212,9 @@ fn apply(console: &Console, ui: &mut UiController<SimAddr>, event: Event<SimAddr
 /// the firmware, the display task gets the latest view after every change.
 async fn ui_loop(console: &Console, bus: &Bus, ui: &mut UiController<SimAddr>) -> ! {
     loop {
+        let mut publish_display = true;
         match select3(
-            BUTTON_CHANNEL.receive(),
+            ui::buttons::receive(),
             bus.events.receive(),
             Timer::after(Duration::from_secs(2)),
         )
@@ -248,12 +241,17 @@ async fn ui_loop(console: &Console, bus: &Bus, ui: &mut UiController<SimAddr>) -
             Either3::Second(event) => apply(console, ui, event),
             Either3::Third(()) => {
                 bus.scenario_step(console);
-                if ui.tick(Instant::now().as_millis(), true) {
+                let prev_dots = ui.state.scan_dots;
+                let timed_out = ui.tick(Instant::now().as_millis(), true);
+                if timed_out {
                     slog!(console, "ui: management request got no reply");
                 }
+                publish_display = timed_out || ui.state.scan_dots != prev_dots;
             }
         }
-        ui::display::publish(&ui.state, true);
+        if publish_display {
+            ui::display::publish(&ui.state, true);
+        }
     }
 }
 
@@ -294,14 +292,20 @@ async fn main(spawner: Spawner) {
         Err(err) => slog!(console, "stack guard off: {:?}", err),
     }
     if let Some(record) = stack::take_previous_overflow() {
-        let mut line = heapless::String::<128>::new();
-        stack::describe_overflow(&record, &mut line);
-        slog!(console, "previous boot: {}", line);
+        slog!(console, "previous boot: {}", record);
     }
 
-    spawner.spawn(unwrap!(button_task(p.P0_11.into(), ButtonEvent::Up)));
-    spawner.spawn(unwrap!(button_task(p.P0_12.into(), ButtonEvent::Down)));
-    spawner.spawn(unwrap!(button_task(p.P0_24.into(), ButtonEvent::Select)));
+    // The real button driver. Under Renode, presses come from edges injected on
+    // the simulated pins through `renode/nrf52840_sense_gpio.cs`.
+    spawner.spawn(unwrap!(ui::buttons::task(p.P0_11.into(), ButtonEvent::Up)));
+    spawner.spawn(unwrap!(ui::buttons::task(
+        p.P0_12.into(),
+        ButtonEvent::Down
+    )));
+    spawner.spawn(unwrap!(ui::buttons::task(
+        p.P0_24.into(),
+        ButtonEvent::Select
+    )));
     slog!(console, "buttons ready (UP=P0.11 DOWN=P0.12 SELECT=P0.24)");
     let twi = ui::display::new_twim(p.TWISPI0, Irqs, p.P0_26, p.P0_27);
     spawner.spawn(unwrap!(ui::display::task(twi)));

@@ -24,7 +24,7 @@ probe, or USB host to close.
 
 | Section | Done | Open | Open P0 |
 | --- | ---: | ---: | ---: |
-| [FIXME](#fixme) | 65 | 1 | 0 |
+| [FIXME](#fixme) | 0 | 1 | 0 |
 | [BLE Central And Pairing](#ble-central-and-pairing) | 16 | 4 | 2 |
 | [HID Report Parsing And Translation](#hid-report-parsing-and-translation) | 4 | 2 | 0 |
 | [USB HID Device](#usb-hid-device) | 4 | 4 | 2 |
@@ -39,7 +39,7 @@ probe, or USB host to close.
 | [Developer Experience](#developer-experience) | 8 | 1 | 0 |
 | [Documentation](#documentation) | 9 | 0 | 0 |
 | [Product Extensions](#product-extensions) | 4 | 28 | 0 |
-| **Total** | **176** | **68** | **21** |
+| **Total** | **111** | **68** | **21** |
 
 **Most important next step:** the
 [first board bring-up](#board-bring-up-and-hardware-acceptance). Install
@@ -54,204 +54,9 @@ memory budget needs.
 Defects found in the current tree while working through this plan, including
 code that breaks the [coding-agent checklist](#how-this-plan-is-worked). They
 are fixed before any other open item. An open entry says what is wrong, how
-it shows, and what closes it. A fixed entry is checked and says in a line or
-two what fixed it; its commit and validation record hold the details.
+it shows, and what closes it. Fixed entries are removed once verified (their
+commits and [validation records](docs/validation-records.md) hold the history).
 
-- [x] **P1** **Scripts lacked the executable bit.** `scripts/run-tool.sh` and
-  `scripts/install-renode.sh` are committed as `100755`, so mask recipes run on
-  a fresh clone.
-- [x] **P3** **Stale notes after the link-count change.** The host library
-  table, coverage scope, and an unneeded `too_many_arguments` allowance on
-  `manage_devices` were corrected.
-- [x] **P1** **The reconnect scan counts non-connectable advertisements.** The
-  reconnect scan callback in `src/ble/scanner.rs` ignores reports whose
-  `connectable` bit is clear ([ADR 0015](docs/adr/0015-shared-reconnect-scan.md)).
-- [x] **P2** **The keyboard-only Report Map rule is written twice.** Both
-  sites call `HidDescriptor::is_unnumbered_keyboard_only`, with tests in
-  `src/hid_keyboard_report_tests.rs`.
-- [x] **P2** **`HostLeds::current` documented the wrong start state.** The doc
-  and the [feature guide](docs/features.md#keyboard-leds) say `None` lasts only
-  until the first bus reset.
-- [x] **P2** **New log strings were missing from the operations guide.** Every
-  `info!`, `warn!`, and `error!` string outside the self-test is in the
-  [log reference](docs/operations.md#ble-scan-and-connection).
-- [x] **P2** **Python bytecode was not ignored, and got committed.** `.gitignore` covers
-  `__pycache__/` and `*.py[cod]`.
-- [x] **P2** **Source files over 500 lines grew.** The large files were split
-  (`bonder.rs`, `slot_worker.rs`, `host_requests.rs`, sibling test files), and
-  CI fails any Rust file over 500 lines
-  ([file length](docs/code-quality.md#file-length)).
-- [x] **P2** **A link change on the scan screens had no test.**
-  `a_background_link_change_keeps_a_user_scan_and_its_list` and
-  `a_dropped_link_returns_connecting_to_home_and_clears_the_list` pin it.
-- [x] **P2** **The advertised-kind filter for unnumbered maps lost its test.**
-  The test sends each undeclared kind to three mixed maps without report IDs.
-- [x] **P2** **Reconnect decisions in the scan shell had no host tests.**
-  `reconnect::SavedPeer` and `ReconnectTable::record_sighting`/`wake_pending`
-  hold the rules, with tests in `src/ble/reconnect_tests.rs`.
-- [x] **P3** **Firmware rustdoc warning and a stale banner in `scanner.rs`.**
-  Rustdoc with private items and warnings denied is clean for every build
-  ([documentation comments](docs/code-quality.md#documentation-comments)).
-- [x] **P3** **Duplicated and dead logic in `conn_params.rs`.**
-  `requested_range` normalizes once and `max_latency_for` is a closed form,
-  checked against the Core rule up to 33 s.
-- [x] **P3** **`SIGHTING_TTL_MS` sat outside `config.rs` unlisted.** It is
-  `BLE_RECONNECT_SIGHTING_TTL_MS` in `config.rs`.
-- [x] **P3** **A redundant `Disconnect` arm in `connection_slot_task`.** One arm
-  handles both cases.
-- [x] **P3** **`BLE_CONNECT_TIMEOUT_SECS` cited a scan rate attempts no longer
-  use.** Its doc
-  names both uses and both duties.
-- [x] **P3** **Docs described removed code.** The `interactive_scan` row and
-  the "reconnect planner" wording are gone.
-- [x] **P3** **The test map misdescribed two `conn_params` tests.** The rows
-  name the floors and the 1 s cap the tests use.
-- [x] **P3** **ADR 0016 and the architecture guide misstated when the
-  out-of-range warning fires.** It
-  names both cases, and host tests pin them.
-- [x] **P3** **The recorded firmware size omitted `DEFMT_LOG` and was stale.** Validation
-  records name the log level.
-- [x] **P3** **Three modules had no module comment.** CI fails any Rust file
-  without a `//!` line.
-- [x] **P3** **The audit job installed its toolchain implicitly.** It runs
-  `rustup install` first (`2622228`).
-- [x] **P2** **The documentation checker exceeded the 500-line limit.** It is a driver
-  over `scripts/docs_checks/`, and the limit covers `scripts/*.py`.
-- [x] **P3** **`scripts/release.py` imported `sys` without using it.** Removed;
-  the rustdoc recipes use Bash arrays.
-- [x] **P3** **The operations runbook overstated what `trace` logs.** Both
-  passages follow the [dependency log review](docs/security.md#dependency-logs).
-- [x] **P3** **Boot logged a line per stored device that the docs omitted.** The pure loader merges
-  without logging.
-- [x] **P3** **The data model still described the store before the move.** The
-  In-Memory Cache and Legacy Format sections describe `DeviceList`.
-- [x] **P1** **Pairing saves could fail on buffer alignment.** Flash scratch
-  buffers are `FlashBuffer`, a `#[repr(align(4))]` wrapper in `src/sd_setup.rs`
-  ([write rules](docs/data-model.md#write-rules)).
-- [x] **P3** **The button reducer computed a redraw hint nothing read.**
-  `Redraw` is gone.
-- [x] **P3** **The architecture retry table said management requests wait
-  forever.** The row
-  names `UI_MANAGEMENT_TIMEOUT_SECS` and the No reply screen.
-- [x] **P3** **The OLED showed power-on noise while its first frame was
-  drawn.** `display::initialize` clears
-  the panel's RAM before `init` and keeps it off until the first frame; the
-  Robot test checks it ([OLED checks](docs/testing.md#oled-checks)).
-- [x] **P2** **The glyph-table test failed on Windows.** `.gitattributes` keeps
-  `renode/*.txt` LF, and `tests/oled_font.rs` reads CRLF as LF.
-- [x] **P3** **Line-number citations into bt2usb's own sources drifted.** ADRs cite
-  bt2usb's code by item name.
-- [x] **P1** **Peers could halt the bridge through four vendored panics.**
-  `evt-max-size-256` with a compile-time check, a logged unknown timeout, and a
-  non-panicking disconnect
-  ([ADR 0025](docs/adr/0025-panic-lints-and-inventory.md)).
-- [x] **P0** **Report Maps were cut short when a peripheral offered an MTU
-  above 64.** The vendored
-  MTU exchange stores `server_rx_mtu.min(requested).max(23)`
-  ([vendor notes](vendor/nrf-softdevice/README.bt2usb.md)).
-- [x] **P1** **A bond with a private or reserved identity address broke the
-  store.** Only public or random static identities are kept, at pairing, add,
-  and reload, and the OLED shows `Pairing not saved`
-  ([ADR 0006](docs/adr/0006-fail-closed-pairing-store.md)).
-- [x] **P1** **A peripheral that refused the MTU exchange could not connect.**
-  An ATT error keeps the default MTU and the connect continues.
-- [x] **P1** **A peripheral's own MTU exchange or CCCD access was never
-  answered.** `on_gatts_evt_without_server` answers both in the vendored crate.
-- [x] **P2** **Bonder callbacks re-entered the vendored connection state.**
-  Every security handler call runs after `with_state` returns
-  ([vendored unsafe](docs/code-quality.md#vendored-unsafe)).
-- [x] **P2** **An all-zero IRK resolved private addresses.** `irk_present` and
-  `bonder::key_matches` treat it as no IRK
-  ([security](docs/security.md#pairing-and-authentication)).
-- [x] **P2** **A refused pairing still stored the device.** `Bonder::on_bonded`
-  keeps no keys for a non-identity address and nothing is stored.
-- [x] **P2** **A slot kept retrying a device it could not secure.** A slot
-  without keys frees itself (`slot {} link lost; no keys to reconnect`).
-- [x] **P1** **Selecting a device whose slot was retrying left the UI on
-  Connecting.**
-  `reserve_retry` and `plan_connect`'s `same_peer` test let a selection take
-  over the retry.
-- [x] **P2** **The retry takeover raced the slot's own events.** Attempt numbers
-  on every reservation, command, and event
-  ([attempt numbers](docs/architecture.md#attempt-numbers-and-retry-takeover)).
-- [x] **P2** **A superseded link's pending GATT wait could outlive it.** Each
-  future is dropped before its link is closed.
-- [x] **P2** **A background reconnect that loses its link during HID
-  discovery stops retrying.** `ErrorTag::for_failed_setup` reports `ConnectFailed`, which a
-  silent attempt retries.
-- [x] **P2** **Keys held in RAM and saved records are evicted separately.** The pure
-  `BondTable` (`src/ble/bond_table.rs`) keeps them in step.
-- [x] **P2** **A GATT wait that ends after a peer disconnect can clear the
-  next link's portal.**
-  `Portal::clear_if_registered`, with host tests in `tests/vendor_portal.rs`.
-- [x] **P3** **The portal guard's comments describe the old behaviour.** Both
-  comments state the ownership check.
-- [x] **P2** **Docs the bond-table and portal commits left wrong.** The two
-  first-flash checks and the other statements match the code.
-- [x] **P2** **The event counters' docs and one count did not match the code.**
-  The worker re-arms its first-failure test after a lifecycle event, with a
-  host test.
-- [x] **P3** **The PnP ID commit left docs out of step.** The security table,
-  layer table, graph, and log reference include it.
-- [x] **P2** **A stack overflow during a log call is not reported.** The
-  handler stores an `OverflowRecord` in `.uninit` before logging, and the next
-  boot logs it *(hardware evidence pending)*.
-- [x] **P2** **The stack guard's first version missed cases and overstated
-  others.**
-  `enable_guard` turns other MPU regions off, `StackGuard::is_overflow` counts
-  refused data accesses, and the self-test bounds its deliberate overflow
-  *(hardware evidence pending)*.
-- [x] **P1** **A board in high-voltage mode would run at 1.8 V.** Nothing
-  programmed UICR `REGOUT0`, whose erased value makes REG0 output 1.8 V, too
-  low for the OLED. The bridge and the self-test now set `reg0_voltage` to
-  3.3 V before `embassy_nrf::init` (`src/main.rs`, `src/selftest.rs`;
-  [hardware](docs/hardware.md#power)) *(hardware evidence pending)*.
-- [x] **P1** **The rev A OLED module could rest on the supply parts.** Soldered
-  on its header, the module's board sat 2.5 mm above SOT-23 parts up to
-  1.45 mm tall, with its own parts facing down. J3 is now a 1×4 socket that
-  lifts it about 11 mm and makes it removable
-  ([enclosure](docs/hardware.md#enclosure), [record](docs/validation-records.md#validation-record--2026-11-10-rev-a-design-review)).
-- [x] **P2** **Rev A fixed the OLED module's supply order.** Four-pin SSD1306
-  modules are sold as GND, VCC, SCL, SDA and as VCC, GND, SCL, SDA, and the
-  wrong one is reverse-powered. Solder jumpers JP1 and JP2 now select the
-  order, GND first as delivered ([KiCad project](docs/hardware.md#kicad-project-rev-a)).
-- [x] **P2** **The rev A module's VBUS pin had no capacitor near it.** The
-  nearest VBUS capacitance sat at the LDO, about 40 mm away. C2 (1 µF) moved
-  next to module pin 32; VBUS stays at 5.8 µF in all, under the USB 10 µF
-  limit ([record](docs/validation-records.md#validation-record--2026-11-10-rev-a-design-review)).
-- [x] **P3** **The rev A ESD array's VBUS pin had no capacitor.** C7 (100 nF)
-  now sits at U2 pin 5, so the clamp has a short path to ground ([record](docs/validation-records.md#validation-record--2026-11-10-rev-a-design-review)).
-- [x] **P3** **The rev A USB pair ran apart.** D+ and D− were routed
-  separately (1 % of D− within 0.6 mm of D+); the router now keeps D− beside
-  D+ (81 %), on the top layer over the bottom plane ([record](docs/validation-records.md#validation-record--2026-11-10-rev-a-design-review)).
-- [x] **P3** **KiCad 9 found library and parity differences on rev A.** The
-  KiCad 7 footprint copies differed from KiCad 9's libraries (18 findings),
-  the switch footprint had been renamed, and unconnected pads lacked their
-  schematic net names (47). The board was regenerated from KiCad 9's
-  libraries and the schematic's netlist; ERC and DRC with schematic parity
-  are clean ([record](docs/validation-records.md#validation-record--2026-11-10-rev-a-design-review)).
-- [x] **P1** **USB never requested the crystal it clocks from.** Neither
-  `embassy-nrf` nor the SoftDevice keeps the HFXO running for USB; the bridge
-  and the self-test now request it through the SoftDevice at boot
-  (`src/sd_setup.rs` `request_hfxo`), and the self-test reports it as a stage
-  *(hardware evidence pending)*.
-- [x] **P3** **A quiesced slot kept an unsaved pairing's keys.** A Forget or
-  factory reset freed a quiesced slot without the `DiscardUnsavedBond` every
-  other attempt end returns, so a pairing it had not saved stayed in RAM when
-  the pairing held a new identity or the store write failed.
-  `on_slot_quiesced` in `src/ble/coordinator_events.rs` returns it, with a
-  reducer test and a coordinator loop test.
-
-- [x] **P3** **The hardware guide still called P0.06 a status LED.** `config.rs`
-  stopped naming it one, but the [pin notes](docs/hardware.md#pin-and-peripheral-usage)
-  kept the claim. They now say no firmware drives an LED and that rev A brings
-  P0.06 out on TP1; the `config.rs` pin comment says rev A uses the DK's pins.
-- [x] **P2** **No guide said what selling the bridge requires.** The only
-  mention was "product-level EMC and USB compliance testing is not planned".
-  [Certification And Compliance](docs/hardware.md#certification-and-compliance)
-  now lists what the module's approvals cover and what the product still
-  needs in each region, with the Bluetooth SIG fee; the work is the open
-  "Approvals for sale" item.
 - [ ] **P1** **Release packages carry no license texts.** A package holds the
   firmware, build inputs, SBOM and provenance, but neither `LICENSE` nor the
   notices of the MIT and Apache crates compiled into the firmware
@@ -259,8 +64,8 @@ two what fixed it; its commit and validation record hold the details.
   Handing anyone a binary, a sold unit included, needs them: GPL-3.0 section
   6 for bt2usb, and each MIT crate's copyright and permission notice. Accept
   when `release.py` adds `LICENSE` and a generated third-party notice file to
-  the package and its `SHA256SUMS`, with helper tests. Which notices it holds
-  follows the licensing answer in [Needs Your Input](#needs-your-input).
+  the package and its `SHA256SUMS`, with helper tests. *(waiting: see Needs Your
+  Input › Nordic license of the SoftDevice bindings)*
 
 ## Needs Your Input
 
@@ -268,19 +73,19 @@ Decisions and actions only the project owner can take. The loop skips each
 item listed here and moves on; answer in the item's row (or in the thread) and
 it becomes workable again.
 
-| Item | What is needed | Options (recommendation first) |
-| --- | --- | --- |
-| [Security maintenance ownership](#release-provenance-and-supply-chain) (P0) | A private reporting channel, which versions get fixes, who triages, and how fast reporters hear back. SECURITY.md cannot name a channel until one exists | 1. Enable GitHub private vulnerability reporting as the only channel; fix only the latest release tag and `main`; you triage; acknowledge within 7 days and give a fix or plan within 30 days. 2. Publish a security email address instead, with the same policy |
-| [Hardware-evidence label and private reporting](#release-provenance-and-supply-chain) (P2) | Two repository settings no tool here can change: create the `hardware-evidence` label (Issues, Labels, New label) that the hardware-result template applies, and turn on private vulnerability reporting (Settings, Code security) | 1. Do both; the loop then updates SECURITY.md and checks a new hardware-result issue. 2. Create only the label and choose an email channel in the row above |
-| [Supply-chain and tooling maintenance](#release-provenance-and-supply-chain) (P1) | The SHA-256 of Nordic's `s140_nrf52_7.3.0.zip`. This environment's network policy refuses Nordic's download host, so the digest cannot be taken here, and a value copied from anywhere but the archive itself would be a guess | 1. Run `sha256sum s140_nrf52_7.3.0.zip` on a copy downloaded from nordicsemi.com and paste the digest; the loop then pins it in `mask softdevice`, which will refuse a mismatching archive. 2. Allow `nsscprodmedia.blob.core.windows.net` in the environment's network settings so the loop can take it |
-| [Nordic license of the SoftDevice bindings](docs/deployment.md#third-party-components-and-licenses) (P1) | `nrf-softdevice-s140`, compiled into the firmware, is under Nordic's 5-clause license, which allows use only with a Nordic chip and forbids reverse engineering binaries. GPL-3.0 does not let a combined work add such restrictions, so whether the `GPL-3.0-only` firmware may be distributed with those bindings linked in needs a legal call. The CI license check allows that one crate until then | 1. Add a GPL section 7 additional permission to `LICENSE` that allows linking Nordic's SoftDevice bindings and interface (the usual route for GPL firmware on vendor stacks). 2. Relicense bt2usb under a permissive license such as `MIT OR Apache-2.0`, as Embassy and nrf-softdevice are. 3. Keep things as they are and accept the risk while the firmware is not distributed |
-| [Go-to-market path](#board-bring-up-and-hardware-acceptance) (P0) | Whether bt2usb will be sold, and how. It decides which approvals are needed ([Certification And Compliance](docs/hardware.md#certification-and-compliance)), the license of the board files (today only the repository's GPL-3.0 covers them, a software license), whether a customer firmware update path must exist before the first sale, and whether the repository stays public. It is public now, so anyone may already build and sell the published design under the GPL | 1. Sell it as an open-hardware product: keep the repository public, license `hardware/` under CERN-OHL-S-2.0, use a pid.codes PID (ADR 0018), and sell a small first batch of certified, assembled units only after ADR 0017 (authenticated pairing) and a signed update path (raise "Signed USB/BLE DFU" to P1) land. Certification, support and the brand are the advantage over clones. 2. Make it a closed product: make the repository private and license future work commercially (possible while you are the only author), and buy a USB-IF vendor ID; everything already published stays GPL and may be copied. 3. Keep it a personal open project with no sales; none of the approvals is needed |
-| [ADR 0017: authenticated pairing](docs/adr/0017-authenticated-pairing-and-enrollment.md) (P0) | Four answers before the ADR can be Accepted and implemented: how Just Works-only devices (most mice) are treated, whether LE legacy pairing is allowed, what happens to bonds made under ADR 0011, and the pairing-window length | 1. Allow Just Works-only devices with mouse reports only, after a SELECT; reject legacy pairing; mark ADR 0011 bonds "pair again"; 60 s window (the ADR's recommendation). 2. Reject Just Works-only devices outright. 3. Allow legacy pairing in the Just Works tier. 4. Keep ADR 0011 bonds with full input until forgotten. 5. A 30 s or 120 s window |
-| [ADR 0018: USB identity](docs/adr/0018-production-usb-identity.md) (P0) | Where the production VID/PID comes from, what serial release builds report, whether the product string changes, and when to request the PID | 1. Request a pid.codes PID now; keep the FICR factory serial; rename the product to "BLE HID Bridge" (the recommendation). 2. Buy a USB-IF vendor ID instead. 3. Report no serial, or a resettable one. 4. Keep "BT-to-USB HID Bridge". 5. Request the PID after hardware acceptance |
-| [ADR 0019: power-loss-safe persistence](docs/adr/0019-power-loss-safe-persistence.md) (P0) | The commit protocol, the `sequential-storage` version, what a future layout-changing container release may do, and when old frames are rewritten | 1. Generation anchor under a second key; pin `sequential-storage` 8.0.2; hold any layout-changing release; rewrite old frames lazily on the next save (the recommendation). 2. Frame CRC and generation without the anchor. 3. Raw A/B pages without the crate. 4. Stay on 7.2.0. 5. Adopt a layout change with a confirmed Factory reset, or migrate in place. 6. Rewrite at the first boot of the new firmware |
-| [ADR 0020: watchdog](docs/adr/0020-watchdog-and-progress-based-recovery.md) (P0) | The WDT timeout, whether a stuck display counts toward resets, what repeated early watchdog resets do, and whether a restart is shown on the OLED | 1. 8 s; exclude the display; latch the watchdog off after three early resets until a power cycle; show a restart notice (the recommendation). 2. 4 s. 3. Include the display. 4. Keep resetting. 5. Log the restart only |
-| [ADR 0021: provisioning and readout protection](docs/adr/0021-provisioning-debug-access-and-readout-protection.md) (P0) | The production debug-port policy, whether each release ships an open service twin, the chip revision production units need, and whether bonds are encrypted at rest | 1. Lock the debug port; ship the open twin; require revision 3 (build code F or later); keep bonds unencrypted under the lock (the recommendation). 2. Leave production units open. 3. No twin image. 4. Accept any revision. 5. Encrypt bonds with a FICR-derived key |
-| [ADR 0022: report translation](docs/adr/0022-descriptor-driven-report-translation.md) (P1) | How motion beyond ±127 is delivered, what a notification of the wrong length does, whether the fixed decoders stay, and what happens to a map with no translatable input | 1. Split large motion into consecutive USB reports; reject a wrong length; keep the fixed decoders for maps that match them; fail the connection with `HID map has no translatable report` (the recommendation). 2. Clamp motion. 3. Pad or truncate. 4. Remove the fixed decoders. 5. Connect and translate nothing |
+| Item | What is needed | Options (recommendation first) | Answer |
+| --- | --- | --- | --- |
+| [Security maintenance ownership](#release-provenance-and-supply-chain) (P0) | A private reporting channel, which versions get fixes, who triages, and how fast reporters hear back. SECURITY.md cannot name a channel until one exists | 1. Enable GitHub private vulnerability reporting as the only channel; fix only the latest release tag and `main`; you triage; acknowledge within 7 days and give a fix or plan within 30 days. 2. Publish a security email address instead, with the same policy |  |
+| [Hardware-evidence label and private reporting](#release-provenance-and-supply-chain) (P2) | Two repository settings no tool here can change: create the `hardware-evidence` label (Issues, Labels, New label) that the hardware-result template applies, and turn on private vulnerability reporting (Settings, Code security) | 1. Do both; the loop then updates SECURITY.md and checks a new hardware-result issue. 2. Create only the label and choose an email channel in the row above |  |
+| [Supply-chain and tooling maintenance](#release-provenance-and-supply-chain) (P1) | The SHA-256 of Nordic's `s140_nrf52_7.3.0.zip`. This environment's network policy refuses Nordic's download host, so the digest cannot be taken here, and a value copied from anywhere but the archive itself would be a guess | 1. Run `sha256sum s140_nrf52_7.3.0.zip` on a copy downloaded from nordicsemi.com and paste the digest; the loop then pins it in `mask softdevice`, which will refuse a mismatching archive. 2. Allow `nsscprodmedia.blob.core.windows.net` in the environment's network settings so the loop can take it |  |
+| [Nordic license of the SoftDevice bindings](docs/deployment.md#third-party-components-and-licenses) (P1) | `nrf-softdevice-s140`, compiled into the firmware, is under Nordic's 5-clause license, which allows use only with a Nordic chip and forbids reverse engineering binaries. GPL-3.0 does not let a combined work add such restrictions, so whether the `GPL-3.0-only` firmware may be distributed with those bindings linked in needs a legal call. The CI license check allows that one crate until then | 1. Add a GPL section 7 additional permission to `LICENSE` that allows linking Nordic's SoftDevice bindings and interface (the usual route for GPL firmware on vendor stacks). 2. Relicense bt2usb under a permissive license such as `MIT OR Apache-2.0`, as Embassy and nrf-softdevice are. 3. Keep things as they are and accept the risk while the firmware is not distributed |  |
+| [Go-to-market path](#board-bring-up-and-hardware-acceptance) (P0) | Whether bt2usb will be sold, and how. It decides which approvals are needed ([Certification And Compliance](docs/hardware.md#certification-and-compliance)), the license of the board files (today only the repository's GPL-3.0 covers them, a software license), whether a customer firmware update path must exist before the first sale, and whether the repository stays public. It is public now, so anyone may already build and sell the published design under the GPL | 1. Sell it as an open-hardware product: keep the repository public, license `hardware/` under CERN-OHL-S-2.0, use a pid.codes PID (ADR 0018), and sell a small first batch of certified, assembled units only after ADR 0017 (authenticated pairing) and a signed update path (raise "Signed USB/BLE DFU" to P1) land. Certification, support and the brand are the advantage over clones. 2. Make it a closed product: make the repository private and license future work commercially (possible while you are the only author), and buy a USB-IF vendor ID; everything already published stays GPL and may be copied. 3. Keep it a personal open project with no sales; none of the approvals is needed |  |
+| [ADR 0017: authenticated pairing](docs/adr/0017-authenticated-pairing-and-enrollment.md) (P0) | Four answers before the ADR can be Accepted and implemented: how Just Works-only devices (most mice) are treated, whether LE legacy pairing is allowed, what happens to bonds made under ADR 0011, and the pairing-window length | 1. Allow Just Works-only devices with mouse reports only, after a SELECT; reject legacy pairing; mark ADR 0011 bonds "pair again"; 60 s window (the ADR's recommendation). 2. Reject Just Works-only devices outright. 3. Allow legacy pairing in the Just Works tier. 4. Keep ADR 0011 bonds with full input until forgotten. 5. A 30 s or 120 s window |  |
+| [ADR 0018: USB identity](docs/adr/0018-production-usb-identity.md) (P0) | Where the production VID/PID comes from, what serial release builds report, whether the product string changes, and when to request the PID | 1. Request a pid.codes PID now; keep the FICR factory serial; rename the product to "BLE HID Bridge" (the recommendation). 2. Buy a USB-IF vendor ID instead. 3. Report no serial, or a resettable one. 4. Keep "BT-to-USB HID Bridge". 5. Request the PID after hardware acceptance |  |
+| [ADR 0019: power-loss-safe persistence](docs/adr/0019-power-loss-safe-persistence.md) (P0) | The commit protocol, the `sequential-storage` version, what a future layout-changing container release may do, and when old frames are rewritten | 1. Generation anchor under a second key; pin `sequential-storage` 8.0.2; hold any layout-changing release; rewrite old frames lazily on the next save (the recommendation). 2. Frame CRC and generation without the anchor. 3. Raw A/B pages without the crate. 4. Stay on 7.2.0. 5. Adopt a layout change with a confirmed Factory reset, or migrate in place. 6. Rewrite at the first boot of the new firmware |  |
+| [ADR 0020: watchdog](docs/adr/0020-watchdog-and-progress-based-recovery.md) (P0) | The WDT timeout, whether a stuck display counts toward resets, what repeated early watchdog resets do, and whether a restart is shown on the OLED | 1. 8 s; exclude the display; latch the watchdog off after three early resets until a power cycle; show a restart notice (the recommendation). 2. 4 s. 3. Include the display. 4. Keep resetting. 5. Log the restart only |  |
+| [ADR 0021: provisioning and readout protection](docs/adr/0021-provisioning-debug-access-and-readout-protection.md) (P0) | The production debug-port policy, whether each release ships an open service twin, the chip revision production units need, and whether bonds are encrypted at rest | 1. Lock the debug port; ship the open twin; require revision 3 (build code F or later); keep bonds unencrypted under the lock (the recommendation). 2. Leave production units open. 3. No twin image. 4. Accept any revision. 5. Encrypt bonds with a FICR-derived key |  |
+| [ADR 0022: report translation](docs/adr/0022-descriptor-driven-report-translation.md) (P1) | How motion beyond ±127 is delivered, what a notification of the wrong length does, whether the fixed decoders stay, and what happens to a map with no translatable input | 1. Split large motion into consecutive USB reports; reject a wrong length; keep the fixed decoders for maps that match them; fail the connection with `HID map has no translatable report` (the recommendation). 2. Clamp motion. 3. Pad or truncate. 4. Remove the fixed decoders. 5. Connect and translate nothing |  |
 
 ## Contribution Rules For This Plan
 
@@ -407,8 +212,8 @@ Scanning, GATT HID discovery, bonding, and the two connection slots. Context:
   the ADR is Accepted, supersedes
   [ADR 0011](docs/adr/0011-interim-just-works-pairing.md), and is listed in the
   [architecture index](docs/architecture.md#decisions-needed-for-roadmap-work).
-  Drafted on 2026-10-10 as Proposed [ADR 0017](docs/adr/0017-authenticated-pairing-and-enrollment.md); waiting
-  on its questions in [Needs Your Input](#needs-your-input).
+  Drafted on 2026-10-10 as Proposed [ADR 0017](docs/adr/0017-authenticated-pairing-and-enrollment.md)
+  *(waiting: see [Needs Your Input](#needs-your-input) › ADR 0017)*.
 - [ ] **P0** **Authenticated pairing and enrollment policy.** *(hardware)*
   Implement the ADR above: define whether each supported device uses
   authenticated pairing, how user presence is checked, and whether weaker
@@ -508,8 +313,8 @@ types. Context: [architecture](docs/architecture.md#hid-path-and-limits) and
   the bounded translation tables look like, and how unsupported layouts fail.
   Accept when the ADR is Accepted and listed in the
   [architecture index](docs/architecture.md#decisions-needed-for-roadmap-work).
-  Drafted on 2026-10-10 as Proposed [ADR 0022](docs/adr/0022-descriptor-driven-report-translation.md); waiting
-  on its questions in [Needs Your Input](#needs-your-input).
+  Drafted on 2026-10-10 as Proposed [ADR 0022](docs/adr/0022-descriptor-driven-report-translation.md)
+  *(waiting: see [Needs Your Input](#needs-your-input) › ADR 0022)*.
 - [ ] **P1** **Descriptor-driven report translation.** Decode fields by usage,
   bit offset, width, signedness, and report ID for NKRO, packed mouse buttons,
   and 16-bit movement. Accept when a fixture corpus covers supported layouts and
@@ -544,8 +349,8 @@ Context: [features](docs/features.md#usb-hid-device) and
   the factory-derived serial is used for unit identity. Accept when the ADR is
   Accepted and listed in the
   [architecture index](docs/architecture.md#decisions-needed-for-roadmap-work).
-  Drafted on 2026-10-10 as Proposed [ADR 0018](docs/adr/0018-production-usb-identity.md); waiting
-  on its questions in [Needs Your Input](#needs-your-input).
+  Drafted on 2026-10-10 as Proposed [ADR 0018](docs/adr/0018-production-usb-identity.md)
+  *(waiting: see [Needs Your Input](#needs-your-input) › ADR 0018)*.
 - [ ] **P0** **USB production identity.** *(hardware)* Obtain an assigned
   VID/PID and define product, manufacturer, revision, and unit-identity policy;
   `src/config.rs` still uses the development `0x1209`/`0x0001`. Accept when
@@ -635,8 +440,8 @@ Context: [data model](docs/data-model.md#pairing-store),
   upgrade may change the on-flash layout. Accept when the ADR is Accepted and
   listed in the
   [architecture index](docs/architecture.md#decisions-needed-for-roadmap-work).
-  Drafted on 2026-10-10 as Proposed [ADR 0019](docs/adr/0019-power-loss-safe-persistence.md); waiting
-  on its questions in [Needs Your Input](#needs-your-input).
+  Drafted on 2026-10-10 as Proposed [ADR 0019](docs/adr/0019-power-loss-safe-persistence.md)
+  *(waiting: see [Needs Your Input](#needs-your-input) › ADR 0019)*.
 - [ ] **P0** **Forget/reset hardware and interruption acceptance.**
   *(hardware)* Validate the implemented confirmation, worker shutdown,
   persistence, and cache-update paths on a board. Accept when forgotten peers
@@ -718,8 +523,8 @@ The OLED, three buttons, UI state machine, and display power policy. Context:
   [features](docs/features.md#manage-saved-devices)).
 - [ ] **P0** **Power budget and USB suspend current.** *(hardware)* Measure
   supply current while idle, scanning (at the default duty cycle and at the
-  fast reconnect duty cycle of a 50 ms window every 100 ms), with two links, with the OLED on and off,
-  and during USB suspend, where the bridge keeps its BLE links. Compare with the
+  fast reconnect duty cycle of a 50 ms window every 100 ms), with two links, with the OLED and status LED (D1 on P0.13) on and off,
+  and during USB suspend, where the bridge keeps its BLE links and turns the status LED off. Compare with the
   100 mA the configuration descriptor declares (`src/usb/hid_device.rs`
   `max_power`) and with the USB suspend-current limit. Accept when the measured
   margins are recorded and either meet those limits or a reviewed exception
@@ -796,8 +601,8 @@ subsystems. Context: [hardware](docs/hardware.md#memory-layout),
   survives a reset, and how reset causes are recorded. Accept when the ADR is
   Accepted and listed in the
   [architecture index](docs/architecture.md#decisions-needed-for-roadmap-work).
-  Drafted on 2026-10-10 as Proposed [ADR 0020](docs/adr/0020-watchdog-and-progress-based-recovery.md); waiting
-  on its questions in [Needs Your Input](#needs-your-input).
+  Drafted on 2026-10-10 as Proposed [ADR 0020](docs/adr/0020-watchdog-and-progress-based-recovery.md)
+  *(waiting: see [Needs Your Input](#needs-your-input) › ADR 0020)*.
 - [ ] **P0** **Watchdog and recoverable failures.** *(hardware)* Define
   progress-based watchdog feeding and recovery for stuck I2C, stalled USB, flash
   errors, and BLE task failure; today no watchdog exists and a stuck I2C bus
@@ -887,8 +692,8 @@ Physical access, key protection, and production provisioning. Context:
   disposal, service recovery, and whether bond records need protection beyond
   readout protection. Accept when the ADR is Accepted and listed in the
   [architecture index](docs/architecture.md#decisions-needed-for-roadmap-work).
-  Drafted on 2026-10-10 as Proposed [ADR 0021](docs/adr/0021-provisioning-debug-access-and-readout-protection.md); waiting
-  on its questions in [Needs Your Input](#needs-your-input).
+  Drafted on 2026-10-10 as Proposed [ADR 0021](docs/adr/0021-provisioning-debug-access-and-readout-protection.md)
+  *(waiting: see [Needs Your Input](#needs-your-input) › ADR 0021)*.
 - [ ] **P0** **Provisioning and physical key protection.** *(hardware)* Define
   production debug access, readout protection, key lifetime, disposal, and
   service recovery. Today `src/main.rs` and `src/selftest.rs` pass
@@ -978,7 +783,7 @@ Getting firmware onto real boards and recording what works. Context:
   rev A check so far was automatic or done by the designer. Have someone with
   board experience review the schematic and layout: supply and decoupling,
   USB routing and ESD, the module's ground and antenna area, the OLED socket
-  and jumpers, and manufacturability. Accept when their findings are fixed or
+  and jumpers, the status LED (D1/R5 on P0.13), mounting holes (H1–H4), and manufacturability. Accept when their findings are fixed or
   answered and recorded in the [FIXME](#fixme) list or a validation record.
 - [ ] **P1** **Choose the module's chip revision for production.**
   *(hardware)* Raytac documents the MDBT50Q-1MV2 with a revision 2
@@ -1374,8 +1179,7 @@ CI, tagged releases, provenance, and dependency maintenance. Context:
   contact, supported-version policy, triage ownership, and response/update
   expectations. Accept when dependency/advisory review, license inventory, and
   remediation tracking are part of a documented release procedure
-  ([security policy](SECURITY.md)). Waiting on the owner's choice in
-  [Needs Your Input](#needs-your-input).
+  ([security policy](SECURITY.md)). *(waiting: see [Needs Your Input](#needs-your-input) › Security maintenance ownership)*.
 - [ ] **P2** **Create the hardware-evidence issue label and enable private
   vulnerability reporting.** The
   [hardware-result template](.github/ISSUE_TEMPLATE/hardware-result.md) applies
@@ -1384,8 +1188,7 @@ CI, tagged releases, provenance, and dependency maintenance. Context:
   GitHub REST API on 2026-10-09), so [SECURITY.md](SECURITY.md) has no private
   channel to point to. Accept when a new hardware-result issue carries the
   label, the **Report a vulnerability** button opens a private advisory, and
-  SECURITY.md names that channel. Waiting on the owner in
-  [Needs Your Input](#needs-your-input).
+  SECURITY.md names that channel. *(waiting: see [Needs Your Input](#needs-your-input) › Hardware-evidence label and private reporting)*.
 - [x] **P1** **License check and Renode digest.** The CI audit runs
   `cargo deny --locked check` (cargo-deny 0.20.2, SHA-256 checked) with
   `deny.toml`, which replaced `cargo audit` and its settings file: the same
@@ -1415,8 +1218,7 @@ CI, tagged releases, provenance, and dependency maintenance. Context:
   for the SoftDevice archive that `mask softdevice` downloads. Accept when a
   digest mismatch fails the recipe with an actionable message and dependency
   alerts have an assigned review process
-  ([security](docs/security.md#supply-chain)). The SoftDevice digest and the
-  review owner wait on [Needs Your Input](#needs-your-input). Also watched
+  ([security](docs/security.md#supply-chain)). *(waiting: see [Needs Your Input](#needs-your-input) › Supply-chain and tooling maintenance)*. Also watched
   here: when a `cortex-m` release without `bare-metal` is out and Embassy and
   `nrf-softdevice` accept it, adopt it and delete the last advisory ignore,
   `RUSTSEC-2026-0110`, from `deny.toml` (none as of 2026-11-14;
@@ -1635,8 +1437,8 @@ that purpose and follows these rules:
    a firmware update over BLE, needs its own decision, because it adds attack
    surface the bridge does not have today.
 
-None of these items is started. Each needs its decision first where an "ADR:"
-item is listed. Context:
+Clearer Bridge Screens below is implemented; none of the remaining extensions
+is started. Each needs its decision first where an "ADR:" item is listed. Context:
 [features](docs/features.md#current-technical-boundaries).
 
 ### Clearer Bridge Screens
@@ -1802,7 +1604,7 @@ from its own controls, and frequent actions also from the keyboard.
 - [ ] **P2** **Settings menu on the bridge.** *(hardware)* Add a Settings
   screen with the display timeout (today the build-time
   `SCREEN_AUTO_OFF_TIMEOUT_SECS`, 120 s), display rotation for a bridge
-  mounted upside down (`src/ui/display.rs` fixes `DisplayRotation::Rotate0`),
+  mounted upside down (`src/ui/ssd1306.rs` hardcodes the unrotated init sequence),
   contrast, and the switches other items add, such as the compatibility mode
   and keyboard shortcuts. Which saved devices reconnect belongs to "Multiple
   BLE profile sets" and "Connect any saved device that is present". Accept when
@@ -1813,9 +1615,8 @@ from its own controls, and frequent actions also from the keyboard.
   each slot's device, whether it delivers keyboard, mouse, or consumer input,
   whether it is retrying in the background, and its live signal strength, so
   the bridge can be placed where a monitor stand does not block the radio; the
-  stored `last_rssi` is a scan-time hint only. The device names on the
-  Connected screen and the firmware version come first, under
-  [Clearer Bridge Screens](#clearer-bridge-screens). Accept when reducer tests
+  stored `last_rssi` is a scan-time hint only. Device names on the Connected screen and the Bridge info version screen are
+  already shipped under [Clearer Bridge Screens](#clearer-bridge-screens). Accept when reducer tests
   cover connected, retrying, and empty slots and a board shows the signal
   strength change as a peripheral moves
   ([features](docs/features.md#screens-and-buttons)).
@@ -2041,15 +1842,19 @@ in by cable or paired directly.
 Items are taken one at a time with the owner's coding-agent loop
 ([CODING_AGENT.md](https://github.com/chefzaid/agents/blob/main/CODING_AGENT.md)):
 
-1. Pick an open [FIXME](#fixme) first, then any
-   [Needs Your Input](#needs-your-input) entry the owner has answered;
+1. Preflight `git status` and branch once per session (never overwrite or
+   commit unrelated edits), then pick an eligible open [FIXME](#fixme) first,
+   then any [Needs Your Input](#needs-your-input) entry the owner has answered;
    otherwise the simplest open item that needs neither a board nor a decision
-   from the owner. Items tagged *(hardware)* wait for a board, unanswered
-   Needs Your Input entries wait for an answer, and an item marked
-   *(blocked: see FIXME › entry)* waits for that entry.
+   from the owner. Skip items tagged *(hardware)*, items tagged
+   *(waiting: see Needs Your Input › ...)*, and items marked
+   *(blocked: see FIXME › entry)*.
 2. Plan it, implement it, and pass it through the checklist below.
-3. Check it here with the implementing paths, update the guide that owns the
-   behavior, and commit it on its own with a short message.
+3. Check completed feature items here with the implementing paths (remove fixed
+   [FIXME](#fixme) entries once verified), update the owning guide and
+   [Status At A Glance](#status-at-a-glance), review `git status` and
+   `git diff`, and commit on its own with a brief imperative message and no
+   co-author trailer.
 4. Record any defect found on the way under [FIXME](#fixme), and any question
    for the owner under [Needs Your Input](#needs-your-input), then repeat. A
    check that cannot pass goes under FIXME, the item is marked blocked, and
@@ -2063,11 +1868,11 @@ The checklist, adapted to this firmware:
 | Implementation | Fully implemented, no dead code, edge cases handled, no stand-in values. The OLED UI is English only, so localization does not apply; any user-visible state is reachable from the three buttons |
 | Decomposition | No modified or new file over 500 lines; readable control flow; decisions in hardware-free modules ([ADR 0003](docs/adr/0003-pure-core-and-task-shell.md)) |
 | Reuse | No duplicated logic; existing helpers and constants are reused |
-| Static analysis | `cargo fmt`, and host, firmware, and simulation Clippy with `-D warnings`, rustdoc with warnings denied |
+| Static analysis | `cargo fmt`, host/firmware/simulation Clippy with `-D warnings`, rustdoc with warnings denied, `python3 scripts/check_docs.py`, and `python3 scripts/lint_scripts.py` |
 | Security | Every peer-, host-, or flash-controlled value bounded and validated; no key material or keystrokes logged; no unreviewed dependency, and `cargo deny --locked check` passes |
 | Robustness | No lost wakeups, unbounded waits, or panics reachable from outside input; bounded work in callbacks |
-| Tests | Host tests for the new behavior; host-library line coverage above 85% (`cargo llvm-cov --locked --lib --tests`; 98.9% on 2026-10-30); the Renode scenario stands in for browser end-to-end tests |
-| Documentation | The owning guide, ADRs, and this plan match the code; dependencies pinned and current |
+| Tests | Host tests for the new behavior; host-library line coverage at or above the 98% CI floor (`COVERAGE_MIN_LINES` in `.github/workflows/ci.yml`; `cargo llvm-cov --locked --lib --tests`); Python helper tests (`scripts/*_test.py`); the Renode scenario stands in for browser end-to-end tests |
+| Documentation & diff | The owning guide, ADRs, and this plan match the code (`scripts/check_docs.py` passes); dependencies pinned and current; full `git diff` reviewed before commit |
 
 ## Updating This Checklist
 
